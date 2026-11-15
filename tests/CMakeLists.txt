@@ -7,7 +7,7 @@ include(GoogleTest)
 
 set(_support_sources "")
 foreach(_src IN ITEMS support/golden.cpp support/synthetic.cpp support/kitti_fixture.cpp
-                      support/test_utils.cpp)
+                      support/test_utils.cpp support/imu_synthetic.cpp)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_src}")
         list(APPEND _support_sources "${_src}")
     endif()

@@ -124,8 +124,11 @@ struct OdometryConfig {
     /// default: on KITTI the road plane can dominate legitimately, and the
     /// flag is more useful as a diagnostic than as a hard gate.
     bool reject_degenerate = false;
-    /// Scale strategy: "ground_truth", "constant" or "none". See
+    /// Scale strategy: "ground_truth", "constant", "none" or "vio". See
     /// odometry/scale and the README section on monocular scale ambiguity.
+    /// "vio" takes the magnitude from a causal visual-inertial smoother fed by
+    /// the raw KITTI OXTS accelerometer and gyro (see the imu section and
+    /// inertial/vio_estimator); it never reads ground truth.
     std::string scale_source = "ground_truth";
     /// Metres per frame when scale_source == "constant".
     double constant_scale = 0.85;
@@ -250,6 +253,82 @@ struct OutputConfig {
     bool plot_3d = true;
 };
 
+/// Inertial data and the visual-inertial scale smoother
+/// (``odometry.scale_source: vio``).
+///
+/// Only the raw inertial channels of the KITTI raw OXTS stream are read --
+/// ax, ay, az (specific force) and wx, wy, wz (body rates). The fused
+/// GPS/INS solution in the same files (lat/lon/alt, roll/pitch/yaw,
+/// velocities, accuracies) is what KITTI's ground truth is derived from, so
+/// it is never parsed. The initial gravity direction comes from the
+/// accelerometer.
+///
+/// Noise defaults: the OXTS RT3003 in KITTI is an RT3000-family unit. The
+/// RT3000 datasheet gives gyro random walk 0.2 deg/sqrt(hr)
+/// (5.8e-5 rad/s/sqrt(Hz)) and accelerometer random walk 0.005 m/s/sqrt(hr)
+/// (8.3e-5 m/s^2/sqrt(Hz)); the RT3003 accelerometer bias is 10 mm/s^2 (1
+/// sigma). Those are *sensor* figures. On a moving car, engine and road
+/// vibration dominate: the measured spread of az over the quietest 1 s
+/// windows of the raw stream is ~0.03 m/s^2 per 100 Hz sample (density
+/// ~3e-3), so the white-noise densities below are inflated well above the
+/// datasheet to cover vibration and the unmodelled lever-arm terms. The
+/// inflation factors, the lag and the visual sigmas were tuned on KITTI 00
+/// only; 01 and 05 are held out (see README).
+struct ImuConfig {
+    /// Root of the KITTI raw download (holding <date>/<date>_drive_<n>_...).
+    /// Empty: the MVSLAM_KITTI_RAW environment variable, else
+    /// /home/soham/datasets/kitti/raw.
+    std::string raw_root = "";
+    /// IMU clock minus camera clock (s): an image stamped t_cam is matched
+    /// with inertial data at t_cam + time_offset_s.
+    double time_offset_s = 0.0;
+    /// Gravity magnitude (m/s^2). 9.81 is standard; Karlsruhe is ~9.809.
+    double gravity = 9.81;
+    /// Seconds of accelerometer data from the first frame on that are
+    /// averaged for the initial gravity direction (roll and pitch).
+    double init_window_s = 0.5;
+    /// Continuous-time white-noise densities (m/s^2/sqrt(Hz), rad/s/sqrt(Hz)).
+    double accel_noise_density = 0.02;
+    double gyro_noise_density = 1e-3;
+    /// Bias random-walk densities (m/s^3/sqrt(Hz), rad/s^2/sqrt(Hz)).
+    double accel_bias_random_walk = 1e-3;
+    double gyro_bias_random_walk = 1e-5;
+    /// Preintegration position-integration uncertainty (m/s^2/sqrt(Hz)).
+    double integration_sigma = 1e-4;
+    /// Prior sigmas on the first state. The velocity prior is deliberately
+    /// near-flat: a tight zero-mean velocity prior would pull the scale
+    /// towards zero while it is still unobservable.
+    double initial_velocity_sigma = 30.0;
+    double initial_accel_bias_sigma = 0.01;
+    double initial_gyro_bias_sigma = 1e-3;
+    /// Roll/pitch uncertainty of the accelerometer-derived first attitude.
+    double initial_tilt_sigma_deg = 2.0;
+    /// Front-end relative pose as a 5-DoF factor: rotation sigma and
+    /// translation-direction sigma (degrees), with a Huber kernel at
+    /// visual_huber_k standard deviations.
+    double visual_rotation_sigma_deg = 0.1;
+    double visual_direction_sigma_deg = 1.0;
+    double visual_huber_k = 1.345;
+    /// Treat front-end "stationary" transitions (median flow below
+    /// odometry.min_flow_px) as zero-velocity measurements.
+    bool zero_velocity_updates = true;
+    double zero_velocity_sigma = 0.01;
+    /// Fixed-lag smoother window (s). States older than this are
+    /// marginalized into a Gaussian prior on the window.
+    double lag_s = 3.0;
+    /// Levenberg-Marquardt iterations per frame over the window.
+    std::int64_t max_iterations = 10;
+    /// Inertial dropouts longer than this (s) are bridged by linear
+    /// interpolation, and the affected frame interval is preintegrated with
+    /// noise densities multiplied by gap_noise_scale.
+    double max_gap_s = 0.05;
+    double gap_noise_scale = 10.0;
+    /// A transition whose scale has marginal relative sigma above this is
+    /// flagged unobservable in the diagnostics (its estimate is still used;
+    /// nothing falls back to ground truth).
+    double max_relative_scale_sigma = 0.2;
+};
+
 /// Process-level behaviour.
 struct RuntimeConfig {
     std::int64_t seed = 0;
@@ -270,6 +349,7 @@ struct Config {
     EvaluationConfig evaluation;
     OutputConfig output;
     RuntimeConfig runtime;
+    ImuConfig imu;
 
     // -- Construction ------------------------------------------------------ //
     /// Build a config from a nested mapping, validating every key. A null

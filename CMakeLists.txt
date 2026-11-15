@@ -64,6 +64,8 @@ set(MVSLAM_SOURCES
     src/features/detector.cpp
     src/features/matcher.cpp
     src/odometry/scale.cpp
+    src/inertial/imu_data.cpp
+    src/inertial/alignment.cpp
     src/odometry/visual_odometry.cpp
     src/loop_closure/database.cpp
     src/loop_closure/detector.cpp
@@ -105,6 +107,11 @@ foreach(_app IN ITEMS run_slam run_vo evaluate report)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE mvslam mvslam_warnings)
 endforeach()
+
+# Development tool for the visual-inertial scale source (calibration checks
+# and offline replay against a cached front-end run); see apps/vio_tool.cpp.
+add_executable(vio_tool apps/vio_tool.cpp)
+target_link_libraries(vio_tool PRIVATE mvslam mvslam_warnings)
 
 if(MVSLAM_BUILD_TESTS)
     enable_testing()
