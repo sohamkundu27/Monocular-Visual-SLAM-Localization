@@ -278,6 +278,22 @@ const std::vector<Section>& schema() {
         {"runtime",
          {MVSLAM_FIELD(runtime, seed), MVSLAM_FIELD(runtime, log_level),
           MVSLAM_FIELD(runtime, progress_interval)}},
+        // C++-only section (the Python reference has no inertial path); see
+        // imu_section_in_use() for how it is serialised.
+        {"imu",
+         {MVSLAM_FIELD(imu, raw_root), MVSLAM_FIELD(imu, time_offset_s), MVSLAM_FIELD(imu, gravity),
+          MVSLAM_FIELD(imu, init_window_s), MVSLAM_FIELD(imu, accel_noise_density),
+          MVSLAM_FIELD(imu, gyro_noise_density), MVSLAM_FIELD(imu, accel_bias_random_walk),
+          MVSLAM_FIELD(imu, gyro_bias_random_walk), MVSLAM_FIELD(imu, integration_sigma),
+          MVSLAM_FIELD(imu, initial_velocity_sigma), MVSLAM_FIELD(imu, initial_accel_bias_sigma),
+          MVSLAM_FIELD(imu, initial_gyro_bias_sigma), MVSLAM_FIELD(imu, initial_tilt_sigma_deg),
+          MVSLAM_FIELD(imu, visual_rotation_sigma_deg),
+          MVSLAM_FIELD(imu, visual_direction_sigma_deg), MVSLAM_FIELD(imu, visual_huber_k),
+          MVSLAM_FIELD(imu, zero_velocity_updates), MVSLAM_FIELD(imu, zero_velocity_sigma),
+          MVSLAM_FIELD(imu, smoother), MVSLAM_FIELD(imu, lag_s), MVSLAM_FIELD(imu, max_iterations),
+          MVSLAM_FIELD(imu, max_gap_s),
+          MVSLAM_FIELD(imu, gap_noise_scale), MVSLAM_FIELD(imu, observability_window_s),
+          MVSLAM_FIELD(imu, max_relative_scale_sigma)}},
     };
     return sections;
 }
@@ -316,6 +332,46 @@ void require_mapping(const Json& data, const std::string& path) {
 }
 
 // Python truthiness of a value standing in for ``data or {}``.
+bool truthy(const Json& v);
+
+/// Every section, including ``imu`` unconditionally.
+Json full_dict(const Config& config) {
+    Json out = Json::object();
+    for (const auto& section : schema()) {
+        Json values = Json::object();
+        for (const auto& field : section.fields) {
+            values[field.name] = field.get(config);
+        }
+        out[section.name] = values;
+    }
+    return out;
+}
+
+/// The ``imu`` section is serialised only when it matters: the scale source
+/// is inertial, or a field differs from its default. Runs that never touch
+/// the IMU therefore resolve to exactly the YAML/dict the Python loader
+/// produces, so config.resolved.yaml of the existing modes is unchanged. It
+/// is still always *accepted* on input, and unknown keys inside it are still
+/// rejected.
+bool imu_section_in_use(const Config& config) {
+    const std::string& source = config.odometry.scale_source;
+    if (source.find("vio") != std::string::npos) {
+        return true;
+    }
+    Config defaults;
+    for (const auto& section : schema()) {
+        if (section.name != "imu") {
+            continue;
+        }
+        for (const auto& field : section.fields) {
+            if (field.get(config) != field.get(defaults)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool truthy(const Json& v) {
     switch (v.type()) {
         case Json::value_t::null:
@@ -345,7 +401,18 @@ Config Config::from_dict(const Json& data_in) {
     for (const auto& section : schema()) {
         section_names.push_back(section.name);
     }
-    check_unknown(data, section_names, "");
+    {
+        // The C++-only imu section is accepted but left out of the root-level
+        // "Valid keys" hint so that the message stays the Python loader's
+        // (tests/golden/config.json); keys inside imu are validated normally.
+        Json without_imu = data;
+        without_imu.erase("imu");
+        std::vector<std::string> reference_sections = section_names;
+        reference_sections.erase(
+            std::remove(reference_sections.begin(), reference_sections.end(), "imu"),
+            reference_sections.end());
+        check_unknown(without_imu, reference_sections, "");
+    }
 
     Config config;
     for (const auto& section : schema()) {
@@ -393,7 +460,8 @@ Config Config::load(const std::optional<std::filesystem::path>& path, const Json
 }
 
 Config Config::with_overrides(const Json& overrides) const {
-    Json data = to_dict();
+    // The full dict, so dotted keys into an omitted imu section still resolve.
+    Json data = full_dict(*this);
     for (const auto& [dotted_key, value] : overrides.items()) {
         if (value.is_null()) {
             continue;
@@ -430,13 +498,9 @@ Config Config::with_override(const std::string& dotted_key, const Json& value) c
 }
 
 Json Config::to_dict() const {
-    Json out = Json::object();
-    for (const auto& section : schema()) {
-        Json values = Json::object();
-        for (const auto& field : section.fields) {
-            values[field.name] = field.get(*this);
-        }
-        out[section.name] = values;
+    Json out = full_dict(*this);
+    if (!imu_section_in_use(*this)) {
+        out.erase("imu");
     }
     return out;
 }

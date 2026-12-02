@@ -1,0 +1,91 @@
+{
+  "imu": {
+    "drive": "2011_10_03_drive_0027",
+    "raw_root": "/home/soham/datasets/kitti_raw",
+    "channels": [
+      "ax",
+      "ay",
+      "az",
+      "wx",
+      "wy",
+      "wz"
+    ],
+    "stream": {
+      "n_raw": 45700,
+      "n_kept": 45692,
+      "n_out_of_order_dropped": 8,
+      "n_gaps": 9,
+      "max_gap_s": 1.9196,
+      "total_gap_s": 14.6779,
+      "median_dt_s": 0.009997
+    },
+    "n_frames": 4541,
+    "T_cam_imu": [
+      0.0011966898955340518,
+      -0.9999765779442381,
+      0.0067380368136895335,
+      -0.3254105332911478,
+      -0.009241243397762784,
+      -0.006748808357194415,
+      -0.9999345308794726,
+      0.7540497766435006,
+      0.9999564932279168,
+      0.0011343429124442243,
+      -0.00924910323549339,
+      -1.0949327907024864
+    ]
+  },
+  "scan": {
+    "best_offset_s": 0.06213,
+    "at_zero": {
+      "offset_s": 0.0,
+      "n_pairs": 4517,
+      "correlation_cam_xyz": [
+        0.8299,
+        0.9915,
+        0.8482
+      ],
+      "rms_difference_rad_s": 0.021296,
+      "mean_difference_rad_s": [
+        -0.001035,
+        0.000138,
+        -0.000303
+      ],
+      "visual_rms_rad_s": [
+        0.035016,
+        0.205518,
+        0.029851
+      ]
+    },
+    "at_best": {
+      "offset_s": 0.06213,
+      "n_pairs": 4517,
+      "correlation_cam_xyz": [
+        0.968,
+        0.9931,
+        0.9614
+      ],
+      "rms_difference_rad_s": 0.01563,
+      "mean_difference_rad_s": [
+        -0.001029,
+        0.00013,
+        -0.000302
+      ],
+      "visual_rms_rad_s": [
+        0.035016,
+        0.205518,
+        0.029851
+      ]
+    }
+  },
+  "gravity_alignment_first_0.5s": {
+    "n_samples": 51,
+    "mean_specific_force": [
+      0.7956,
+      0.56863,
+      9.86802
+    ],
+    "tilt_deg": 5.6595,
+    "norm_residual": 0.10635
+  }
+}
