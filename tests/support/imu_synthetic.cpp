@@ -1,7 +1,9 @@
 #include "support/imu_synthetic.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 #include <fstream>
 #include <random>
 
@@ -10,8 +12,22 @@
 
 namespace imu_synthetic {
 
+namespace {
+
+/// Polynomial time and whether the polynomial is active (moving).
+std::pair<double, bool> poly_time(const Signal& s, double t) {
+    if (!s.poly_start) {
+        return {t, true};
+    }
+    return {std::max(t - *s.poly_start, 0.0), t > *s.poly_start};
+}
+
+}  // namespace
+
 double Signal::value(double t) const {
-    double v = c0 + c1 * t + c2 * t * t;
+    const auto [tau, active] = poly_time(*this, t);
+    (void)active;
+    double v = c0 + c1 * tau + c2 * tau * tau;
     for (const auto& w : waves) {
         v += w(0) * std::sin(w(1) * t + w(2));
     }
@@ -19,7 +35,8 @@ double Signal::value(double t) const {
 }
 
 double Signal::d1(double t) const {
-    double v = c1 + 2 * c2 * t;
+    const auto [tau, active] = poly_time(*this, t);
+    double v = active ? c1 + 2 * c2 * tau : 0.0;
     for (const auto& w : waves) {
         v += w(0) * w(1) * std::cos(w(1) * t + w(2));
     }
@@ -27,7 +44,9 @@ double Signal::d1(double t) const {
 }
 
 double Signal::d2(double t) const {
-    double v = 2 * c2;
+    const auto [tau, active] = poly_time(*this, t);
+    (void)tau;
+    double v = active ? 2 * c2 : 0.0;
     for (const auto& w : waves) {
         v -= w(0) * w(1) * w(1) * std::sin(w(1) * t + w(2));
     }

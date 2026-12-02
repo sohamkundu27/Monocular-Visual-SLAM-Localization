@@ -290,8 +290,10 @@ const std::vector<Section>& schema() {
           MVSLAM_FIELD(imu, visual_rotation_sigma_deg),
           MVSLAM_FIELD(imu, visual_direction_sigma_deg), MVSLAM_FIELD(imu, visual_huber_k),
           MVSLAM_FIELD(imu, zero_velocity_updates), MVSLAM_FIELD(imu, zero_velocity_sigma),
-          MVSLAM_FIELD(imu, lag_s), MVSLAM_FIELD(imu, max_iterations), MVSLAM_FIELD(imu, max_gap_s),
-          MVSLAM_FIELD(imu, gap_noise_scale), MVSLAM_FIELD(imu, max_relative_scale_sigma)}},
+          MVSLAM_FIELD(imu, smoother), MVSLAM_FIELD(imu, lag_s), MVSLAM_FIELD(imu, max_iterations),
+          MVSLAM_FIELD(imu, max_gap_s),
+          MVSLAM_FIELD(imu, gap_noise_scale), MVSLAM_FIELD(imu, observability_window_s),
+          MVSLAM_FIELD(imu, max_relative_scale_sigma)}},
     };
     return sections;
 }

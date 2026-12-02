@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,11 +25,14 @@
 
 namespace imu_synthetic {
 
-/// c0 + c1 t + c2 t^2 + sum_k a_k sin(w_k t + p_k)
+/// c0 + c1 tau + c2 tau^2 + sum_k a_k sin(w_k t + p_k), with tau = t, or
+/// tau = max(t - poly_start, 0) when poly_start is set (at rest, then the
+/// polynomial motion starts: C1-continuous, acceleration steps).
 struct Signal {
     double c0 = 0.0;
     double c1 = 0.0;
     double c2 = 0.0;
+    std::optional<double> poly_start;
     std::vector<Eigen::Vector3d> waves;  ///< (amplitude, angular frequency, phase)
 
     double value(double t) const;

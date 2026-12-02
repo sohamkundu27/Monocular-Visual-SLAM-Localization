@@ -66,6 +66,8 @@ set(MVSLAM_SOURCES
     src/odometry/scale.cpp
     src/inertial/imu_data.cpp
     src/inertial/alignment.cpp
+    src/inertial/vio_graph.cpp
+    src/inertial/vio_estimator.cpp
     src/odometry/visual_odometry.cpp
     src/loop_closure/database.cpp
     src/loop_closure/detector.cpp

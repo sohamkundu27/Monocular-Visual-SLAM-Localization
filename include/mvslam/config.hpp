@@ -295,9 +295,12 @@ struct ImuConfig {
     double gyro_bias_random_walk = 1e-5;
     /// Preintegration position-integration uncertainty (m/s^2/sqrt(Hz)).
     double integration_sigma = 1e-4;
-    /// Prior sigmas on the first state. The velocity prior is deliberately
-    /// near-flat: a tight zero-mean velocity prior would pull the scale
-    /// towards zero while it is still unobservable.
+    /// Prior sigmas on the first state. The velocity prior is near-flat and
+    /// centred on odometry.constant_scale per frame interval along the first
+    /// visual direction: a zero-mean prior makes the scale collapse towards
+    /// zero for as long as it is unobservable (measured on synthetic
+    /// straight-line data), whereas this one leaves it at a ConstantScale-like
+    /// value until the motion pins it down.
     double initial_velocity_sigma = 30.0;
     double initial_accel_bias_sigma = 0.01;
     double initial_gyro_bias_sigma = 1e-3;
@@ -313,6 +316,11 @@ struct ImuConfig {
     /// odometry.min_flow_px) as zero-velocity measurements.
     bool zero_velocity_updates = true;
     double zero_velocity_sigma = 0.01;
+    /// Causal back end: "isam2" (full history, incremental) or "fixed_lag"
+    /// (LM over a lag_s window with marginalization). Both give each frame's
+    /// scale from data up to that frame only. See inertial/vio_graph for why
+    /// the fixed-lag window becomes overconfident when scale is unobservable.
+    std::string smoother = "isam2";
     /// Fixed-lag smoother window (s). States older than this are
     /// marginalized into a Gaussian prior on the window.
     double lag_s = 3.0;
@@ -323,9 +331,13 @@ struct ImuConfig {
     /// noise densities multiplied by gap_noise_scale.
     double max_gap_s = 0.05;
     double gap_noise_scale = 10.0;
-    /// A transition whose scale has marginal relative sigma above this is
-    /// flagged unobservable in the diagnostics (its estimate is still used;
-    /// nothing falls back to ground truth).
+    /// Excitation test for the diagnostics: over the trailing
+    /// observability_window_s, solve the linear "IMU-propagated displacement
+    /// is parallel to the visual direction" system (plus stops) for the
+    /// velocity; a transition is flagged unobservable when the resulting
+    /// relative speed sigma exceeds max_relative_scale_sigma. Its estimate is
+    /// still used -- nothing falls back to ground truth.
+    double observability_window_s = 5.0;
     double max_relative_scale_sigma = 0.2;
 };
 
