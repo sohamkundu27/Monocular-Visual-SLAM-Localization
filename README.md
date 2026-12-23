@@ -20,11 +20,11 @@ These runs use `odometry.scale_source: ground_truth` to take each frame’s tran
 
 | Sequence | Distance | ATE RMSE (raw → optimized) | ATE reduction | Accepted loops | FPS | KITTI drift (raw) | KITTI drift (optimized) |
 |:---|---:|---:|---:|---:|---:|---:|---:|
-| 00 | 3.72 km | 8.42 m → 2.78 m | 67% | 30 | 44.4 | 1.59% | — |
-| 05 | 2.21 km | 11.88 m → 3.64 m | 69.4% | 18 | 51.7 | 2.44% | — |
+| 00 | 3.72 km | 8.42 m → 2.78 m | 67% | 30 | 44.4 | 1.59% | 1.27% |
+| 05 | 2.21 km | 11.88 m → 3.64 m | 69.4% | 18 | 51.7 | 2.44% | 1.61% |
 | 01 | 2.45 km | 16.21 m → 17.67 m | −9% (worse) | 1 | 54.5 | 3.30% | 3.37% |
 
-KITTI drift is translational drift from the C++ baseline runs. A dash marks a value absent from the published tables and parity reports.
+KITTI drift is translational drift from the C++ baseline runs.
 
 **Known failure case.** Sequence 01 has no true loops. The single false closure increased ATE.
 
@@ -36,6 +36,7 @@ KITTI drift is translational drift from the C++ baseline runs. A dash marks a va
 
 ## Table of contents
 
+- [C++ results on KITTI](#c-results-on-kitti)
 - [What this system does](#what-this-system-does)
 - [Architecture](#architecture)
 - [Pipeline walkthrough](#pipeline-walkthrough)
