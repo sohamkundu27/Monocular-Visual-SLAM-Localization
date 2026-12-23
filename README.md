@@ -14,6 +14,24 @@ monocular scale recovery, pose-graph construction and trajectory evaluation. Ope
 primitives (ORB, RANSAC, triangulation) and GTSAM supplies the nonlinear solver; nothing is
 delegated to an existing SLAM framework.
 
+## C++ results on KITTI
+
+These runs use `odometry.scale_source: ground_truth` to take each frame’s translation magnitude from KITTI ground truth. They measure trajectory shape and loop-closure benefit, not absolute-scale localization. See [Monocular scale ambiguity](#4-monocular-scale-ambiguity).
+
+| Sequence | Distance | ATE RMSE (raw → optimized) | ATE reduction | Accepted loops | FPS | KITTI drift (raw) | KITTI drift (optimized) |
+|:---|---:|---:|---:|---:|---:|---:|---:|
+| 00 | 3.72 km | 8.42 m → 2.78 m | 67% | 30 | 44.4 | 1.59% | — |
+| 05 | 2.21 km | 11.88 m → 3.64 m | 69.4% | 18 | 51.7 | 2.44% | — |
+| 01 | 2.45 km | 16.21 m → 17.67 m | −9% (worse) | 1 | 54.5 | 3.30% | 3.37% |
+
+KITTI drift is translational drift from the C++ baseline runs. A dash marks a value absent from the published tables and parity reports.
+
+**Known failure case.** Sequence 01 has no true loops. The single false closure increased ATE.
+
+![KITTI sequence 00, Python reference — ground truth, raw odometry and optimized trajectory](docs/results/sequence_00/trajectory_comparison.png)
+
+*Sequence 00 from the Python reference (`legacy_python/`). The table reports the [C++ runs](docs/cpp_parity.json).*
+
 ---
 
 ## Table of contents
@@ -224,7 +242,7 @@ magnitude; the trajectory builder multiplies them. Three strategies ship:
 
 Every run records which strategy was used. `metrics.json` carries
 `"scale_uses_ground_truth": true|false`, the CLI prints a warning banner, and the generated
-resume summary attaches the caveat to any claim derived from a ground-truth-scaled run.
+summary attaches the caveat to any claim derived from a ground-truth-scaled run.
 
 **Results labelled `ground_truth` are not absolute-scale monocular localization results.**
 
@@ -431,12 +449,12 @@ error between two similar trajectories.
 
 ## Performance
 
-Every run is instrumented per stage with `time.perf_counter`; the totals land in
+The Python reference (`legacy_python/`) times each stage with `time.perf_counter`; the totals land in
 `metrics.json` under `timing.stages` and are printed to `run.log`. The overhead is two clock
 reads per call, negligible against ~7 ms of ORB detection, so instrumentation is always on
 rather than behind a flag.
 
-Measured with the Python implementation on the full KITTI sequence 00 run (4541 frames,
+These timings cover the full KITTI sequence 00 run (4541 frames,
 single CPU core). The C++ port's throughput is in
 [C++ build and usage](#c-build-and-usage).
 
@@ -464,12 +482,14 @@ would prune most of those before matching.
 
 ## Results
 
-The results block and figures below were produced by the Python reference implementation
-(`legacy_python/`). The C++ port's measured numbers on the same sequences, with its parity
-against these runs, are in [C++ build and usage](#c-build-and-usage).
+The results table, front-end statistics and trajectory plots below come from the
+[Python reference](legacy_python/). See [C++ build and usage](#c-build-and-usage) for
+the comparison with the C++ port.
 
 <!-- RESULTS:START -->
-> **All figures below are from real runs of this repository on KITTI Odometry.** They use `odometry.scale_source: ground_truth`, which takes the per-frame translation *magnitude* from ground truth. Monocular vision cannot recover absolute scale; the estimator recovers translation *direction* and full rotation. These numbers therefore measure trajectory shape, heading drift and loop-closure benefit — **not** metric-scale localization. See [Monocular scale ambiguity](#4-monocular-scale-ambiguity).
+> Both implementations use `odometry.scale_source: ground_truth` for these runs. See [Monocular scale ambiguity](#4-monocular-scale-ambiguity).
+
+### Python reference results
 
 | Sequence | Frames | Distance | Pose rate | Loops | ATE RMSE (raw) | ATE RMSE (opt.) | ATE reduction | Drift (raw) | Drift (opt.) | Rot. drift | FPS |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -477,7 +497,7 @@ against these runs, are in [C++ build and usage](#c-build-and-usage).
 | 01 | 1101 | 2.45 km | 99.9% | 1 | 16.21 m | 17.67 m | -9.0% | 3.30% | 3.37% | 0.987 | 15.8 |
 | 05 | 2761 | 2.21 km | 99.6% | 18 | 11.88 m | 4.03 m | 66.1% | 2.44% | 1.71% | 1.180 | 15.1 |
 
-### Front-end statistics
+### Front-end statistics (Python reference)
 
 | Sequence | Keyframes | Avg. features/frame | Avg. matches/pair | Avg. RANSAC inlier ratio |
 |---:|---:|---:|---:|---:|
@@ -487,13 +507,9 @@ against these runs, are in [C++ build and usage](#c-build-and-usage).
 
 ### Highlights
 
-- Processed **8,403 KITTI frames** across **8.38 km** of driving (sequences 00, 01, 05).
-- Achieved a **99.6-99.9% successful relative-pose rate** across all evaluated sequences.
-- Achieved **2.70 m optimized ATE RMSE** on sequence 00 (3.72 km, sim3 alignment).
-- Achieved **1.25% translational drift** on sequence 00 (KITTI 100-800 m sub-trajectory metric).
-- Reduced ATE RMSE by **68.0%** on sequence 00 (8.42 m -> 2.70 m) via loop closure and pose-graph optimization.
-- Detected and geometrically verified **49 loop closures** (30 on sequence 00).
-- Ran the full pipeline at **14.0-15.8 FPS** on CPU, end to end including loop closure and optimization.
+- **C++** reduced sequence 00 ATE RMSE by **67%**, from 8.42 m to **2.78 m**, after loop closure and pose-graph optimization.
+- **C++** processed the full pipeline at **44–54 FPS** on CPU across the three sequences, including loop closure and optimization.
+- **Python reference** runs reached 2.70 m optimized ATE RMSE (68.0% reduction) and 1.25% optimized translational drift on sequence 00.
 
 ### Where it does not help
 
@@ -507,7 +523,7 @@ against these runs, are in [C++ build and usage](#c-build-and-usage).
   detections; the residual ones remain a known limitation, and switchable constraints
   or GNC would be the proper fix.
 
-### Trajectories
+### Trajectories (Python reference)
 
 **Sequence 00**
 
@@ -625,7 +641,7 @@ build/run_slam -s 00 --dataset-path /path/to/KITTI/dataset --config configs/kitt
 build/run_vo -s 05 --dataset-path /path/to/KITTI/dataset
 build/run_slam -s 00 --dataset-path /path/to/KITTI/dataset --max-frames 300
 
-# Re-score saved trajectories, and regenerate outputs/resume_metrics.md
+# Re-score saved trajectories, and regenerate the metrics summary
 build/evaluate outputs/sequence_00/trajectory_raw.txt \
     --compare outputs/sequence_00/trajectory_optimized.txt -s 00 --dataset-path /path/to/KITTI/dataset
 build/report --outputs outputs
@@ -787,7 +803,7 @@ build/evaluate outputs/sequence_00/trajectory_raw.txt \
     --compare outputs/sequence_00/trajectory_optimized.txt \
     --sequence 00 --dataset-path /path/to/KITTI/dataset
 
-# Regenerate the resume metrics summary from completed runs
+# Regenerate the metrics summary from completed runs
 build/report --outputs outputs
 ```
 
@@ -854,7 +870,7 @@ seeds Python, NumPy and OpenCV the same way.
 ├── docs/
 │   ├── results/                      # published figures the README renders
 │   └── cpp_parity*.json              # measured C++ vs Python full-sequence parity
-└── outputs/                          # git-ignored, except resume_metrics.md
+└── outputs/                          # git-ignored, except the metrics summary
     └── sequence_XX/                  # one directory per benchmark run
 ```
 
@@ -879,9 +895,15 @@ than discovered as a corrupted trajectory 2000 frames later.
 **Thresholds were measured, not guessed.** The MAGSAC++ switch, the 0.5 px threshold, the
 1024-word vocabulary, the raised cheirality distance and the 10 m loop-plausibility gate each
 came from a measurement on real KITTI frames; the numbers are in this README and in the code
-comments. Two of them — the loop translation source and that plausibility gate — were changed
-*because* an initial implementation made the optimized trajectory worse than the raw one, and
-the measurement said why.
+comments.
+
+**Loop translation scale.** Early loop edges used the distance between keyframes in the
+odometry trajectory, which carried accumulated drift into the constraints and made the
+optimized trajectory worse than raw odometry. The [detector](src/loop_closure/detector.cpp)
+now triangulates the loop pair with unit translation and the query keyframe with a nearby
+odometry keyframe at metric scale. For features visible in all three views, the trimmed
+median of metric depth divided by unit-scale depth in the query frame gives the
+[loop translation magnitude](#5-loop-closure-detection).
 
 **The pose graph is framework-agnostic.** `PoseGraph` is plain Eigen (NumPy in the Python
 reference) with its own validation and residual diagnostics. `optimization/gtsam_backend` is
@@ -893,7 +915,7 @@ without it.
 SE(3), self-loops and non-positive sigmas produce an actionable message instead of GTSAM's
 `IndeterminantLinearSystemException` from deep inside the linear algebra.
 
-**Unmeasured values are `null`.** No metric is ever defaulted or estimated. The resume
+**Unmeasured values are `null`.** No metric is ever defaulted or estimated. The summary
 generator refuses to build a claim from a value that was not measured.
 
 ---
@@ -924,7 +946,8 @@ generator refuses to build a claim from a value that was not measured.
   the graph better than hand-set sigmas.
 - **No relocalization or map persistence.** The system runs one sequence start to finish; it
   cannot recover from total tracking loss, nor save and reload a map.
-- **CPU-bound.** No GPU acceleration, no multi-threading. Throughput is reported per run.
+- **CPU only.** There is no GPU acceleration. The C++ front end runs detection, matching
+  and two-view pose estimation across CPU threads. `MVSLAM_NUM_THREADS` sets the thread count.
 
 ---
 
