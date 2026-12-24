@@ -107,14 +107,14 @@ bool VioEstimator::try_initialize(std::int64_t k) {
     const std::int64_t t_k = times[static_cast<std::size_t>(k)];
     const auto window_ns = static_cast<std::int64_t>(std::llround(params_.init_window_s * 1e9));
     // Past data only: the gravity window ends at frame k, and must be dense.
-    if (imu_->max_gap_s(t_k - window_ns, t_k) > params_.max_gap_s) {
-        return false;
-    }
-    if (imu_->segment(t_k, times[static_cast<std::size_t>(k + 1)]).size() < 2) {
+    bool gap = false;
+    const auto window = imu_->causal_segment(t_k - window_ns, t_k, params_.max_gap_s, gap);
+    if (window.empty() || gap) return false;
+    if (imu_->causal_segment(t_k, times[static_cast<std::size_t>(k + 1)], params_.max_gap_s, gap).empty()) {
         return false;
     }
     const GravityAlignment g =
-        estimate_gravity_alignment(imu_->samples(), t_k - window_ns, params_.init_window_s, params_.noise.gravity);
+        estimate_gravity_alignment(window, t_k - window_ns, params_.init_window_s, params_.noise.gravity);
     gravity_ = g;
 
     const Eigen::Matrix3d R_cam_imu = imu_->T_cam_imu().topLeftCorner<3, 3>();
@@ -186,7 +186,7 @@ const VioStepResult& VioEstimator::add_transition(std::int64_t i, const std::opt
     const std::int64_t t_i = times[static_cast<std::size_t>(i)];
     const std::int64_t t_j = times[static_cast<std::size_t>(i + 1)];
     const double dt = static_cast<double>(t_j - t_i) / 1e9;
-    const ImuSamples segment = imu_->segment(t_i, t_j);
+    const ImuSamples segment = imu_->causal_segment(t_i, t_j, params_.max_gap_s, r.bridged_gap);
     if (segment.size() < 2) {
         reset("no inertial data for transition " + std::to_string(i));
         r.initialized = false;
@@ -194,7 +194,6 @@ const VioStepResult& VioEstimator::add_transition(std::int64_t i, const std::opt
         history_.push_back(r);
         return history_.back();
     }
-    r.bridged_gap = imu_->max_gap_s(t_i, t_j) > params_.max_gap_s;
 
     const std::int64_t j = i + 1;
     const bool first = !pending_values_.empty();

@@ -130,7 +130,9 @@ struct OdometryConfig {
     /// the raw KITTI OXTS accelerometer and gyro (see the imu section and
     /// inertial/vio_estimator); it never reads ground truth.
     std::string scale_source = "ground_truth";
-    /// Metres per frame when scale_source == "constant".
+    std::string normalized_scale_source() const;
+    /// Metres per frame for "constant", or the initial speed prior in
+    /// metres per nominal 0.1 s camera interval for "vio".
     double constant_scale = 0.85;
     /// Discard scales outside this range (metres); guards against GT gaps.
     double min_scale = 1e-3;

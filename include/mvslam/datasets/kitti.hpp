@@ -112,7 +112,7 @@ public:
     std::optional<std::vector<double>> ground_truth_scales() const;
 
     /// Small summary used for run metadata and logging.
-    Json describe() const;
+    Json describe(bool include_ground_truth = true) const;
 
     std::string repr() const;
 

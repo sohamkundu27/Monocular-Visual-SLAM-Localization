@@ -84,6 +84,9 @@ struct FrameDiagnostics {
     double flow_px = std::numeric_limits<double>::quiet_NaN();
     double homography_ratio = std::numeric_limits<double>::quiet_NaN();
     bool degenerate = false;
+    std::optional<bool> scale_observable;
+    std::string scale_note;
+    bool imu_bridged_gap = false;
     double scale_m = std::numeric_limits<double>::quiet_NaN();
     double detect_ms = 0.0;
     double match_ms = 0.0;

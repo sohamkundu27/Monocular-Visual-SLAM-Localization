@@ -354,8 +354,7 @@ Json full_dict(const Config& config) {
 /// is still always *accepted* on input, and unknown keys inside it are still
 /// rejected.
 bool imu_section_in_use(const Config& config) {
-    const std::string& source = config.odometry.scale_source;
-    if (source.find("vio") != std::string::npos) {
+    if (config.odometry.normalized_scale_source() == "vio") {
         return true;
     }
     Config defaults;
@@ -393,6 +392,13 @@ bool truthy(const Json& v) {
 }
 
 }  // namespace
+
+std::string OdometryConfig::normalized_scale_source() const {
+    std::string source = strip(scale_source);
+    std::transform(source.begin(), source.end(), source.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return source;
+}
 
 Config Config::from_dict(const Json& data_in) {
     const Json data = truthy(data_in) ? data_in : Json::object();

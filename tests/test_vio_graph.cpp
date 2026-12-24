@@ -242,7 +242,8 @@ TEST(VisualFactor, PenalisesReversedDirectionAndRotationError) {
     gtsam::Values v;
     v.insert(vio_keys::X(0), gtsam::Pose3());
     v.insert(vio_keys::X(1), gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(0, 0, -1)));
-    EXPECT_GT(factor->error(v), 1e6);  // backwards: pi rad at 1 deg sigma
+    // Backwards is 180 standard deviations. GTSAM returns half the squared error.
+    EXPECT_NEAR(factor->error(v), 0.5 * 180.0 * 180.0, 1e-6);
     // A 1-degree direction error costs 0.5 * 1^2 (error() is half the
     // squared Mahalanobis distance); a 0.1-degree rotation error likewise.
     v.update(vio_keys::X(1), gtsam::Pose3(gtsam::Rot3(), gtsam::Point3(std::sin(kDeg), 0, std::cos(kDeg))));
@@ -402,4 +403,32 @@ TEST(VioScale, TransitionsMustArriveInOrder) {
     VioParams bad = scenario_params(sc);
     bad.lag_s = 0.1;
     EXPECT_THROW(VioEstimator(sc.imu, bad), ValueError);
+}
+
+TEST(VioScale, OffGridCameraIsIndependentOfFutureImu) {
+    auto sc = make_scenario(SmoothTrajectory::excited(8.0), 2.0);
+    auto times = sc.imu->frame_times_ns();
+    for (auto& t : times) t += 4'000'000;
+    auto samples = sc.imu->samples();
+    const auto extrinsic = sc.imu->T_cam_imu();
+    const auto prefix = [&] {
+        sc.imu = std::make_shared<ImuDataset>(samples, times, extrinsic);
+        return run_vio(sc, scenario_params(sc), 10);
+    };
+    const auto full = prefix();
+    ASSERT_TRUE(full.back().scale);
+    for (auto& s : samples) {
+        if (s.t_ns > times[10]) {
+            s.accel.setConstant(200);
+            s.gyro.setConstant(2);
+        }
+    }
+    const auto changed = prefix();
+    while (samples.back().t_ns > times[10]) samples.pop_back();
+    const auto cut = prefix();
+    for (std::size_t i = 0; i < full.size(); ++i) {
+        EXPECT_EQ(full[i].scale, changed[i].scale);
+        EXPECT_EQ(full[i].scale, cut[i].scale);
+        EXPECT_EQ(full[i].observable, cut[i].observable);
+    }
 }

@@ -41,7 +41,7 @@ struct Prediction {
 };
 
 /// Preintegrate [t0, t0+dt] and predict the end state from the true start.
-Prediction predict_camera(const SmoothTrajectory& traj, double t0, double dt,
+[[maybe_unused]] Prediction predict_camera(const SmoothTrajectory& traj, double t0, double dt,
                           const std::optional<Eigen::Matrix4d>& body_P_sensor, const Eigen::Matrix4d& T_cam_imu,
                           bool body_is_camera) {
     const auto samples = imu_synthetic::generate_imu(traj, t0, t0 + dt, 1000.0);

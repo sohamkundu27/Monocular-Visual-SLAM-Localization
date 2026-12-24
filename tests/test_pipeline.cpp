@@ -6,6 +6,7 @@
 #include "mvslam/geometry/transforms.hpp"
 #include "mvslam/utils/logging.hpp"
 #include "support/golden.hpp"
+#include "support/imu_synthetic.hpp"
 #include "support/kitti_fixture.hpp"
 #include "support/synthetic.hpp"
 #include "support/test_utils.hpp"
@@ -223,4 +224,60 @@ TEST_F(Pipeline, NoLoops) {
 TEST_F(Pipeline, TooShortForLoops) {
     config.loop_closure.enabled=true; config.loop_closure.min_keyframe_separation=10000;
     EXPECT_TRUE(run().loop_closures.empty());
+}
+
+TEST_F(Pipeline, VioIgnoresChangedMissingAndInvalidGroundTruth) {
+    config.odometry.scale_source = "vio";
+    config.imu.raw_root = (tmp / "raw").string();
+    config.loop_closure.enabled = true;
+    config.keyframes.every_n_frames = 1;
+    config.loop_closure.min_keyframe_separation = 100;
+    const auto t0 = parse_kitti_timestamp_ns("2011-10-03 12:55:34.000000000");
+    std::vector<std::int64_t> times;
+    for (int i = 0; i < 4541; ++i) times.push_back(t0 + i * 100'000'000LL);
+    const auto imu = imu_synthetic::generate_imu(imu_synthetic::SmoothTrajectory::stationary(),
+                                                  0.0, 4.0, 100.0, 9.81, {}, t0);
+    imu_synthetic::write_raw_drive(config.imu.raw_root, "2011_10_03", "0027", times, imu, "IGNORED");
+    const auto original = run();
+    const auto metrics = build_metrics(original);
+    EXPECT_FALSE(original.has_ground_truth());
+    EXPECT_FALSE(original.evaluation_raw);
+    EXPECT_FALSE(original.dataset_info.contains("ground_truth_path_length_m"));
+    EXPECT_EQ(metrics.at("scale_uses_ground_truth"), false);
+    ASSERT_EQ(original.odometry.diagnostics.size(), 39U);
+    int observed = 0;
+    for (const auto& d : original.odometry.diagnostics) {
+        ASSERT_TRUE(d.scale_observable.has_value());
+        observed += *d.scale_observable;
+        if (d.index <= 5) {
+            EXPECT_FALSE(*d.scale_observable);
+            EXPECT_EQ(d.scale_note, "waiting_for_imu");
+            EXPECT_TRUE(std::isnan(d.scale_m));
+            EXPECT_DOUBLE_EQ((original.raw_trajectory[d.index].topRightCorner<3, 1>().norm()), 0.0);
+        }
+    }
+    EXPECT_TRUE(std::isfinite(original.odometry.diagnostics.at(5).scale_m));
+    EXPECT_DOUBLE_EQ(metrics.at("scale_observable_fraction").get<double>(), observed / 39.0);
+    ASSERT_FALSE(original.keyframe_frame_indices.empty());
+    EXPECT_GE(original.keyframe_frame_indices.front(), 6);
+    const auto check = [&] {
+        const auto other = run();
+        expect_poses(other.raw_trajectory, original.raw_trajectory);
+        EXPECT_EQ(other.odometry.scale_strategy, original.odometry.scale_strategy);
+        ASSERT_EQ(other.odometry.diagnostics.size(), original.odometry.diagnostics.size());
+        for (std::size_t i = 0; i < other.odometry.diagnostics.size(); ++i) {
+            const auto& a = original.odometry.diagnostics[i];
+            const auto& b = other.odometry.diagnostics[i];
+            EXPECT_EQ(a.scale_observable, b.scale_observable);
+            EXPECT_EQ(a.scale_note, b.scale_note);
+            EXPECT_TRUE(a.scale_m == b.scale_m || (std::isnan(a.scale_m) && std::isnan(b.scale_m)));
+        }
+    };
+    const auto poses = tmp / "dataset/poses/00.txt";
+    Trajectory(synthetic::straight_drive(40)).save_kitti(poses);
+    check();
+    write_text(poses, "invalid poses must never be parsed");
+    check();
+    std::filesystem::remove(poses);
+    check();
 }

@@ -487,6 +487,13 @@ TEST(TestGeometricVerification, ScaleIsRecoveredFromStructureNotTheOdometryGap) 
     EXPECT_GT(odometry_gap, 14.0);  // the drift really is in there
     EXPECT_APPROX(closure->scale_m, 2.0, 0.15);
     EXPECT_GT(std::fabs(closure->scale_m - odometry_gap), 10.0);
+
+    // The same geometry no longer has a usable local metric baseline if
+    // scale was missing between the nearest neighbour and the query.
+    db[2].scale_segment = 1;
+    EXPECT_FALSE(detector.verify(db, candidate(2, 0)));
+    db[1].scale_segment = 1;
+    EXPECT_TRUE(detector.verify(db, candidate(2, 0)));
 }
 
 // py: test_loop_closure.py::TestGeometricVerification::test_recovered_translation_matches_the_true_displacement

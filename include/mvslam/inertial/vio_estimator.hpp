@@ -25,10 +25,9 @@
 // treats them as failed rather than inventing a magnitude.
 //
 // After initialization, scale is often not yet observable (no turn yet).
-// The estimate is still returned -- it is the honest best guess of the
-// smoother -- but each transition records the marginal relative sigma of the
-// speed and is flagged ``observable`` only when that sigma is below
-// ``max_relative_scale_sigma``. Nothing ever falls back to ground truth.
+// Each estimate is returned with an excitation-based observability flag.
+// Marginal speed covariance is a separate diagnostic. Nothing falls back
+// to ground truth.
 #pragma once
 
 #include <cstdint>
@@ -72,7 +71,7 @@ struct VioParams {
     /// direction) and starting point of the optimizer.
     double initial_speed_guess = 8.0;
     /// Compute the marginal covariance of the newest velocity each frame
-    /// (observability flag). Costs one factorization of the window.
+    /// for diagnostics. Costs one factorization of the window.
     bool compute_covariance = true;
     /// Remove the lever-arm Euler term before preintegration (see
     /// inertial/vio_graph). Off only for ablations.

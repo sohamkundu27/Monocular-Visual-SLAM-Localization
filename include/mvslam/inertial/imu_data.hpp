@@ -183,6 +183,11 @@ public:
     /// stream does not cover the interval.
     ImuSamples segment(std::int64_t t0_ns, std::int64_t t1_ns) const;
 
+    /// Online interval. Hold the last known sample at frame boundaries, never
+    /// extrapolating through a dropout. Interior gaps are reported for noise inflation.
+    ImuSamples causal_segment(std::int64_t t0_ns, std::int64_t t1_ns, double max_gap_s,
+                              bool& bridged_gap) const;
+
     /// Longest interval between consecutive raw samples overlapping
     /// ``[t0, t1]`` (s); the stream's own edges count as gaps.
     double max_gap_s(std::int64_t t0_ns, std::int64_t t1_ns) const;

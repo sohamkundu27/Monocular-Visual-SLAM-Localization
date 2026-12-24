@@ -69,7 +69,10 @@ Config config_from_args(const CommonArgs& args) {
     for(const auto& item:args.overrides) {
         const auto eq=item.find('=');
         if(eq==std::string::npos) throw ConfigError("--set expects KEY=VALUE, got '"+item+"'");
-        overrides[strip(item.substr(0,eq))]=parse_scalar(strip(item.substr(eq+1)));
+        const auto key = strip(item.substr(0, eq));
+        const auto value = strip(item.substr(eq + 1));
+        // "none" names a scale strategy here, even though it normally denotes null.
+        overrides[key] = key == "odometry.scale_source" ? Json(value) : parse_scalar(value);
     }
     // Negation flags have final precedence, including over --set, as in Python.
     if(args.no_loop_closure) overrides["loop_closure.enabled"]=false;

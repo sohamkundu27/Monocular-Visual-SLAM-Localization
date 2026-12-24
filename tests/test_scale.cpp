@@ -212,3 +212,12 @@ TEST(TestScaleSeparationInvariant, ScaleNeverSilentlyDefaultsWhenUnavailable) {
     EXPECT_FALSE(estimator.scale_for(2).has_value());
     EXPECT_FALSE(estimator.scale_for(100).has_value());
 }
+
+TEST_F(TestFactory, VioRequiresRawInertialDataEvenWhenPosesExist) {
+    Config config;
+    config.odometry.scale_source = " VIO ";
+    config.imu.raw_root = (tmp / "missing").string();
+    EXPECT_TRUE(config.to_dict().contains("imu"));
+    EXPECT_THROW(build_scale_estimator(config, nullptr), ValueError);
+    EXPECT_THROW(build_scale_estimator(config, &*dataset), DatasetError);
+}

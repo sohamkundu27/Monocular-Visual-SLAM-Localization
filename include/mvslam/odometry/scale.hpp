@@ -40,6 +40,7 @@
 //     yields honest scale-free metrics.
 #pragma once
 
+#include <Eigen/Core>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -53,6 +54,13 @@ namespace mvslam {
 struct Config;
 class KittiOdometryDataset;
 
+struct ScaleResult {
+    std::optional<double> scale;
+    std::optional<bool> observable;  ///< absent for non-inertial sources
+    std::string note;
+    bool bridged_gap = false;
+};
+
 /// Supplies the metric magnitude for a unit-norm translation direction.
 class ScaleEstimator {
 public:
@@ -64,6 +72,12 @@ public:
     /// treat as a failed transition rather than silently substituting a
     /// default.
     virtual std::optional<double> scale_for(std::int64_t transition_index) const = 0;
+
+    /// Called once per transition in capture order, including failures and stops.
+    virtual ScaleResult add_transition(std::int64_t index, const std::optional<Eigen::Matrix4d>&,
+                                       bool) {
+        return {scale_for(index), std::nullopt, {}};
+    }
 
     /// True for strategies that consume ground truth, so the pipeline can
     /// label results honestly in metrics, logs and the README.

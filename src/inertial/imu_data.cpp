@@ -209,6 +209,8 @@ ImuSamples clean_imu_stream(const ImuSamples& raw, double gap_threshold_s, ImuSt
     ImuStreamReport r;
     r.n_raw = static_cast<std::int64_t>(raw.size());
     std::vector<bool> keep(raw.size(), false);
+    // A stamp <= a frame cutoff can only be removed by another stamp
+    // <= that cutoff. Filtering therefore commutes with a timestamp cutoff.
     std::int64_t suffix_min = std::numeric_limits<std::int64_t>::max();
     for (std::size_t k = raw.size(); k-- > 0;) {
         if (raw[k].t_ns < suffix_min) {
@@ -447,6 +449,28 @@ ImuSamples ImuDataset::segment(std::int64_t t0_ns, std::int64_t t1_ns) const {
     if (t1_ns > t0_ns) {
         auto hi = std::lower_bound(samples_.begin(), samples_.end(), t1_ns, by_time);
         out.push_back(sample_at(hi, t1_ns));
+    }
+    return out;
+}
+
+ImuSamples ImuDataset::causal_segment(std::int64_t t0, std::int64_t t1, double max_gap,
+                                       bool& bridged_gap) const {
+    bridged_gap = false;
+    auto after = [](std::int64_t t, const ImuSample& s) { return t < s.t_ns; };
+    auto begin = std::upper_bound(samples_.begin(), samples_.end(), t0, after);
+    if (begin == samples_.begin() || t1 <= t0) return {};
+    auto end = std::upper_bound(begin, samples_.end(), t1, after);
+    const auto limit = static_cast<std::int64_t>(std::llround(max_gap * 1e9));
+    if (t0 - (begin - 1)->t_ns > limit || t1 - (end - 1)->t_ns > limit) return {};
+    ImuSamples out{*(begin - 1)};
+    out.front().t_ns = t0;
+    for (auto it = begin; it != end; ++it) {
+        if (it->t_ns - (it - 1)->t_ns > limit) bridged_gap = true;
+        out.push_back(*it);
+    }
+    if (out.back().t_ns < t1) {
+        out.push_back(out.back());
+        out.back().t_ns = t1;
     }
     return out;
 }

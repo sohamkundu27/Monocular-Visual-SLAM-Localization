@@ -77,6 +77,8 @@ struct Keyframe {
     /// TF-IDF weighted, L2-normalised bag-of-words vector; filled in by the
     /// database once a vocabulary exists.
     std::optional<Eigen::VectorXd> bow;
+    /// Local triangulation requires an uninterrupted metric baseline.
+    std::int64_t scale_segment = 0;
 
     std::size_t size() const { return static_cast<std::size_t>(points.rows()); }
 };

@@ -295,8 +295,7 @@ std::optional<std::vector<double>> KittiOdometryDataset::ground_truth_scales() c
     return gt->step_lengths();
 }
 
-Json KittiOdometryDataset::describe() const {
-    const auto& gt = ground_truth();
+Json KittiOdometryDataset::describe(bool include_ground_truth) const {
     Json out = Json::object();
     out["sequence"] = sequence_;
     out["camera"] = camera_;
@@ -311,6 +310,8 @@ Json KittiOdometryDataset::describe() const {
     out["fy"] = py::make_float(calibration().fy());
     out["cx"] = py::make_float(calibration().cx());
     out["cy"] = py::make_float(calibration().cy());
+    if (!include_ground_truth) return out;
+    const auto& gt = ground_truth();
     out["has_ground_truth"] = gt.has_value();
     out["ground_truth_path_length_m"] =
         gt ? py::make_float(py::round(gt->path_length(), 3)) : Json(nullptr);

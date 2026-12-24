@@ -1,7 +1,6 @@
 #include "mvslam/odometry/scale.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 
 #include "mvslam/compat/numpy.hpp"
@@ -9,6 +8,7 @@
 #include "mvslam/config.hpp"
 #include "mvslam/datasets/kitti.hpp"
 #include "mvslam/errors.hpp"
+#include "mvslam/inertial/vio_estimator.hpp"
 #include "mvslam/utils/logging.hpp"
 
 namespace mvslam {
@@ -19,6 +19,37 @@ const Logger& logger() {
     static const Logger instance = get_logger("monocular_slam.odometry.scale");
     return instance;
 }
+
+class VioScale final : public ScaleEstimator {
+public:
+    VioScale(std::shared_ptr<const ImuDataset> imu, const VioParams& params)
+        : imu_(std::move(imu)), estimator_(imu_, params) {}
+
+    std::string name() const override { return "vio"; }
+    std::optional<double> scale_for(std::int64_t i) const override {
+        const auto& steps = estimator_.history();
+        if (i < 0 || static_cast<std::size_t>(i) >= steps.size()) return std::nullopt;
+        return steps[static_cast<std::size_t>(i)].scale;
+    }
+
+    ScaleResult add_transition(std::int64_t i, const std::optional<Eigen::Matrix4d>& relative,
+                               bool stationary) override {
+        const auto& step = estimator_.add_transition(i, relative, stationary);
+        return {step.scale, step.observable, step.note, step.bridged_gap};
+    }
+
+    Json describe() const override {
+        Json out = ScaleEstimator::describe();
+        out["imu"] = imu_->describe();
+        out["initial_speed_guess_m_s"] = estimator_.params().initial_speed_guess;
+        out["vio"] = estimator_.summary();
+        return out;
+    }
+
+private:
+    std::shared_ptr<const ImuDataset> imu_;
+    VioEstimator estimator_;
+};
 
 }  // namespace
 
@@ -77,13 +108,20 @@ Json GroundTruthScale::describe() const {
 
 std::unique_ptr<ScaleEstimator> build_scale_estimator(const Config& config,
                                                       const KittiOdometryDataset* dataset) {
-    std::string source = config.odometry.scale_source;
-    std::transform(source.begin(), source.end(), source.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    const auto begin = source.find_first_not_of(" \t\r\n\f\v");
-    const auto end = source.find_last_not_of(" \t\r\n\f\v");
-    source = begin == std::string::npos ? "" : source.substr(begin, end - begin + 1);
-
+    const auto source = config.odometry.normalized_scale_source();
+    if (source == "vio") {
+        if (!dataset || dataset->camera() != "image_0") {
+            throw ValueError("vio requires the KITTI image_0 dataset for camera-0 extrinsics");
+        }
+        if (!std::isfinite(config.odometry.constant_scale) || config.odometry.constant_scale <= 0) {
+            throw ValueError("vio needs a finite positive odometry.constant_scale for initialization");
+        }
+        const auto& c = config.imu;
+        auto imu = std::make_shared<ImuDataset>(ImuDataset::load(
+            resolve_raw_root(c.raw_root), dataset->sequence(), dataset->frame_ids(), c.time_offset_s, c.max_gap_s));
+        // KITTI nominal camera cadence. Never estimate a prior from future frame times.
+        return std::make_unique<VioScale>(imu, VioParams::from_config(config, 0.1));
+    }
     if (source == "none") {
         return std::make_unique<UnitScale>();
     }
@@ -109,7 +147,7 @@ std::unique_ptr<ScaleEstimator> build_scale_estimator(const Config& config,
                                                   config.odometry.max_scale);
     }
     throw ValueError("Unknown scale_source '" + config.odometry.scale_source +
-                     "'. Expected one of: 'ground_truth', 'constant', 'none'");
+                     "'. Expected one of: 'ground_truth', 'constant', 'none', 'vio'");
 }
 
 }  // namespace mvslam

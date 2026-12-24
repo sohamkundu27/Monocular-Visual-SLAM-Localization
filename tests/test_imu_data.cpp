@@ -524,3 +524,22 @@ TEST(ImuConfigSection, SerialisedOnlyWhenInUse) {
     EXPECT_EQ(back.imu.time_offset_s, 0.05);
     EXPECT_EQ(back.to_dict(), vio.with_override("imu.time_offset_s", 0.05).to_dict());
 }
+
+TEST(ImuDatasetSegment, CausalBoundariesAndDropouts) {
+    const ImuDataset imu(stamps_only({0, 10 * kMs, 20 * kMs, 90 * kMs, 110 * kMs}),
+                         {0, 100 * kMs}, Eigen::Matrix4d::Identity());
+    bool gap = false;
+    auto segment = imu.causal_segment(5 * kMs, 15 * kMs, 0.05, gap);
+    ASSERT_EQ(segment.size(), 3U);
+    EXPECT_FALSE(gap);
+    EXPECT_EQ(segment.front().t_ns, 5 * kMs);
+    EXPECT_EQ(segment.front().accel.x(), 0);
+    EXPECT_EQ(segment.back().t_ns, 15 * kMs);
+    EXPECT_EQ(segment.back().accel.x(), 10 * kMs);
+    // No access to the sample at 90 ms while still inside the dropout.
+    EXPECT_TRUE(imu.causal_segment(10 * kMs, 80 * kMs, 0.05, gap).empty());
+    segment = imu.causal_segment(10 * kMs, 100 * kMs, 0.05, gap);
+    ASSERT_FALSE(segment.empty());
+    EXPECT_TRUE(gap);
+    EXPECT_EQ(segment.back().accel.x(), 90 * kMs);
+}

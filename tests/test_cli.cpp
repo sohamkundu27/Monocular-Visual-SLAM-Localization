@@ -231,3 +231,7 @@ TEST_F(Cli, InvalidChoicesAndRunFailureExitCodes) {
     EXPECT_EQ(run(MVSLAM_EXE_RUN_SLAM,{"--max-frames","1"}).code,1);
     EXPECT_EQ(run_process(MVSLAM_EXE_RUN_VO,{"--no-loop-closure"}).code,2);
 }
+
+TEST_F(Cli, NoneNamesTheUnitScaleStrategy) {
+    EXPECT_EQ(config_from_args(args({"--set", "odometry.scale_source=none"})).odometry.scale_source, "none");
+}

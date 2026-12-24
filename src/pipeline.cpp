@@ -36,7 +36,11 @@ public:
         : database_(database), selector_(selector), enabled_(enabled) {}
 
     void operator()(std::int64_t index, const Frame& frame, const cv::Mat& /*image*/,
-                    const Eigen::Matrix4d& pose) {
+                    const Eigen::Matrix4d& pose, bool has_scale) {
+        if (!has_scale) {
+            ++scale_segment_;
+            return;
+        }
         const Eigen::Vector3d position = pose.topRightCorner<3, 1>();
         if (last_position_) {
             const Eigen::Vector3d d = position - *last_position_;
@@ -59,6 +63,7 @@ public:
         keyframe.descriptors = frame.descriptors.clone();
         keyframe.pose = pose;
         keyframe.path_distance_m = travelled_;
+        keyframe.scale_segment = scale_segment_;
         database_.add(std::move(keyframe));
     }
 
@@ -67,6 +72,7 @@ private:
     KeyframeSelector& selector_;
     bool enabled_;
     double travelled_ = 0.0;
+    std::int64_t scale_segment_ = 0;
     std::optional<Eigen::Vector3d> last_position_;
 };
 
@@ -107,12 +113,17 @@ SlamResult SlamPipeline::run(const KittiOdometryDataset* dataset_in) {
     KeyframeSelector selector = KeyframeSelector::from_config(config);
     KeyframeHarvester harvest(database, selector, config.loop_closure.enabled);
 
-    OdometryResult odometry =
-        vo.run(dataset, [&harvest](std::int64_t i, const Frame& f, const cv::Mat& im,
-                                   const Eigen::Matrix4d& p) { harvest(i, f, im, p); },
-               config.runtime.progress_interval);
+    const auto& scale = vo.scale_estimator();
+    const bool vio = scale.name() == "vio";
+    OdometryResult odometry = vo.run(
+        dataset,
+        [&harvest, &scale, vio](std::int64_t i, const Frame& f, const cv::Mat& im, const Eigen::Matrix4d& p) {
+            harvest(i, f, im, p, !vio || (i > 0 && scale.scale_for(i - 1).has_value()));
+        },
+        config.runtime.progress_interval);
     const Trajectory raw_trajectory = odometry.trajectory;
-    const std::optional<Trajectory> ground_truth = dataset.ground_truth();
+    std::optional<Trajectory> ground_truth;
+    if (!vio) ground_truth = dataset.ground_truth();
 
     // -- Stages 2-3: loop closure ------------------------------------------ //
     std::vector<LoopClosure> loop_closures;
@@ -151,14 +162,14 @@ SlamResult SlamPipeline::run(const KittiOdometryDataset* dataset_in) {
                 *optimized_trajectory, *ground_truth, "optimized_slam", config.evaluation.alignment,
                 config.evaluation.rpe_deltas, config.evaluation.drift_segment_lengths_m);
         }
-    } else {
+    } else if (!vio) {
         logger().warning("Sequence " + config.dataset.sequence +
                          " has no ground truth: trajectory metrics will be reported as null");
     }
 
     SlamResult result;
     result.config = config;
-    result.dataset_info = dataset.describe();
+    result.dataset_info = dataset.describe(!vio);
     result.odometry = std::move(odometry);
     result.raw_trajectory = raw_trajectory;
     result.optimized_trajectory = std::move(optimized_trajectory);
@@ -343,6 +354,11 @@ Json build_metrics(const SlamResult& result) {
     metrics["scale_source"] = config.odometry.scale_source;
     metrics["scale_uses_ground_truth"] = odometry.scale_strategy.contains("uses_ground_truth") &&
                                          odometry.scale_strategy.at("uses_ground_truth").get<bool>();
+    if (odometry.scale_strategy.contains("vio")) {
+        const auto& summary = odometry.scale_strategy.at("vio");
+        const double count = summary.at("n_transitions").get<double>();
+        metrics["scale_observable_fraction"] = summary.at("n_observable").get<double>() / count;
+    }
     metrics["alignment"] = config.evaluation.alignment;
     // --- detail ---------------------------------------------------------- //
     metrics["dataset"] = result.dataset_info;

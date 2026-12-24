@@ -26,6 +26,9 @@ void print_summary(const SlamResult& result) {
         field("  translational drift (raw)   ","translational_drift_raw_pct"," %");
         field("  translational drift (opt)   ","translational_drift_optimized_pct"," %");
         field("  rotational drift            ","rotational_drift_deg_per_100m"," deg/100 m");
+    } else if (m.contains("scale_observable_fraction")) {
+        field("  scale observable fraction   ", "scale_observable_fraction");
+        std::cout << "  VIO skips ground truth. Score saved trajectories with evaluate.\n";
     } else std::cout<<"  no ground truth for this sequence: trajectory metrics unavailable\n";
     if(m["scale_uses_ground_truth"].get<bool>()) {
         std::cout<<std::string(66,'-')<<"\n  NOTE: translation magnitudes came from ground truth\n"

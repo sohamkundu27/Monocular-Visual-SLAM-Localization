@@ -297,6 +297,9 @@ std::optional<std::pair<std::int64_t, Eigen::Matrix4d>> LoopClosureDetector::met
             break;
         }
         const Keyframe& neighbour = database[static_cast<std::size_t>(candidate_id)];
+        // A revisit may span a dropout, but the local baseline used to
+        // measure its depth must stay on the query side of that dropout.
+        if (neighbour.scale_segment != query.scale_segment) break;
         const Eigen::Matrix4d T_query_neighbour = invert_se3(query.pose) * neighbour.pose;
         const double x = T_query_neighbour(0, 3);
         const double y = T_query_neighbour(1, 3);

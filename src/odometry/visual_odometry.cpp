@@ -109,7 +109,7 @@ void parallel_for_index(std::size_t n, std::size_t threads, const Fn& fn) {
 }  // namespace
 
 std::vector<std::pair<std::string, std::string>> FrameDiagnostics::to_row() const {
-    return {
+    std::vector<std::pair<std::string, std::string>> row{
         {"index", std::to_string(index)},
         {"frame_id", std::to_string(frame_id)},
         {"status", status},
@@ -131,6 +131,12 @@ std::vector<std::pair<std::string, std::string>> FrameDiagnostics::to_row() cons
         {"match_ms", py::repr(match_ms)},
         {"pose_ms", py::repr(pose_ms)},
     };
+    if (scale_observable.has_value()) {
+        row.emplace_back("scale_observable", py::repr(*scale_observable));
+        row.emplace_back("scale_note", scale_note);
+        row.emplace_back("imu_bridged_gap", py::repr(imu_bridged_gap));
+    }
+    return row;
 }
 
 // --------------------------------------------------------------------------- //
@@ -233,9 +239,7 @@ VisualOdometry VisualOdometry::from_config(const Config& config, const KittiOdom
     FeatureDetector detector = FeatureDetector::from_config(config);
     FeatureMatcher matcher = FeatureMatcher::from_config(config, detector.descriptor_norm());
     const auto& o = config.odometry;
-    // Keyword arguments are evaluated in order in the Python factory: K (which
-    // loads and logs the calibration) before the scale estimator (which loads
-    // and logs ground truth).
+    // Keep calibration loading ahead of scale-source initialization.
     const Eigen::Matrix3d K = dataset.K();
     std::unique_ptr<ScaleEstimator> scale = build_scale_estimator(config, &dataset);
     VisualOdometryParams params;
@@ -426,7 +430,11 @@ OdometryResult VisualOdometry::run(const KittiOdometryDataset& dataset, const Fr
             timer_->record("match", w.match_s);
             timer_->record("pose", w.pose_s);
 
-            const std::optional<double> scale = scale_estimator_->scale_for(i - 1);
+            const auto result = scale_estimator_->add_transition(i - 1, w.relative, diag.status == kStatusStationary);
+            const auto& scale = result.scale;
+            diag.scale_observable = result.observable;
+            diag.scale_note = result.note;
+            diag.imu_bridged_gap = result.bridged_gap;
             diag.scale_m = scale ? *scale : std::numeric_limits<double>::quiet_NaN();
 
             const Eigen::Matrix4d step = resolve_step(w.relative, scale, diag, last_relative_direction);
