@@ -229,6 +229,9 @@ TEST_F(Pipeline, TooShortForLoops) {
 TEST_F(Pipeline, VioIgnoresChangedMissingAndInvalidGroundTruth) {
     config.odometry.scale_source = "vio";
     config.imu.raw_root = (tmp / "raw").string();
+    // The planar fixture shifts by 3 px per frame. Mark the synthetic stop
+    // consistently with its stationary IMU so initialization can converge.
+    config.odometry.min_flow_px = 5.0;
     config.loop_closure.enabled = true;
     config.keyframes.every_n_frames = 1;
     config.loop_closure.min_keyframe_separation = 100;
@@ -256,7 +259,9 @@ TEST_F(Pipeline, VioIgnoresChangedMissingAndInvalidGroundTruth) {
             EXPECT_DOUBLE_EQ((original.raw_trajectory[d.index].topRightCorner<3, 1>().norm()), 0.0);
         }
     }
-    EXPECT_TRUE(std::isfinite(original.odometry.diagnostics.at(5).scale_m));
+    EXPECT_EQ(original.odometry.diagnostics.at(5).scale_note, "converging");
+    EXPECT_TRUE(std::isnan(original.odometry.diagnostics.at(5).scale_m));
+    EXPECT_TRUE(std::isfinite(original.odometry.diagnostics.back().scale_m));
     EXPECT_DOUBLE_EQ(metrics.at("scale_observable_fraction").get<double>(), observed / 39.0);
     ASSERT_FALSE(original.keyframe_frame_indices.empty());
     EXPECT_GE(original.keyframe_frame_indices.front(), 6);

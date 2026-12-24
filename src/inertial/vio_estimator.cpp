@@ -36,6 +36,64 @@ Json vec(const Eigen::Vector3d& v, int digits) {
     return out;
 }
 
+// Continuous white acceleration model for a frame without usable IMU.
+// Position conditional on the endpoint velocities has variance q dt^3/12.
+// A broad rotational random walk keeps attitude connected even if vision
+// also fails. The usual visual factor supplies rotation and direction.
+class CoastFactor final : public gtsam::NoiseModelFactor4<gtsam::Pose3, gtsam::Vector3,
+                                                           gtsam::Pose3, gtsam::Vector3> {
+    double dt_;
+
+    static gtsam::SharedNoiseModel model(double dt, double inflation) {
+        // Allow road-vehicle changes of speed and heading during data loss.
+        const double sigma_v = 0.2 * inflation * std::sqrt(dt);
+        gtsam::Vector9 sigmas;
+        sigmas << Eigen::Vector3d::Constant(0.03 * inflation * std::sqrt(dt)),
+                  Eigen::Vector3d::Constant(sigma_v * dt / std::sqrt(12.0)),
+                  Eigen::Vector3d::Constant(sigma_v);
+        return gtsam::noiseModel::Diagonal::Sigmas(sigmas);
+    }
+
+public:
+    CoastFactor(std::int64_t i, double dt, double inflation)
+        : NoiseModelFactorN(model(dt, inflation), X(i), V(i), X(i + 1), V(i + 1)), dt_(dt) {}
+
+    gtsam::Vector evaluateError(const gtsam::Pose3& a, const gtsam::Vector3& va,
+                                const gtsam::Pose3& b, const gtsam::Vector3& vb,
+                                boost::optional<gtsam::Matrix&> ha = boost::none,
+                                boost::optional<gtsam::Matrix&> hva = boost::none,
+                                boost::optional<gtsam::Matrix&> hb = boost::none,
+                                boost::optional<gtsam::Matrix&> hvb = boost::none) const override {
+        gtsam::Matrix3 da, db, log;
+        const auto rotation = a.rotation().between(b.rotation(), da, db);
+        gtsam::Vector9 error;
+        error << gtsam::Rot3::Logmap(rotation, log),
+                 b.translation() - a.translation() - 0.5 * dt_ * (va + vb), vb - va;
+        // Pose3 uses local translation increments. Velocities are world-frame.
+        if (ha) {
+            ha->setZero(9, 6);
+            ha->topLeftCorner<3, 3>() = log * da;
+            ha->block<3, 3>(3, 3) = -a.rotation().matrix();
+        }
+        if (hb) {
+            hb->setZero(9, 6);
+            hb->topLeftCorner<3, 3>() = log * db;
+            hb->block<3, 3>(3, 3) = b.rotation().matrix();
+        }
+        if (hva) {
+            hva->setZero(9, 3);
+            hva->middleRows<3>(3) = -0.5 * dt_ * gtsam::I_3x3;
+            hva->bottomRows<3>() = -gtsam::I_3x3;
+        }
+        if (hvb) {
+            hvb->setZero(9, 3);
+            hvb->middleRows<3>(3) = -0.5 * dt_ * gtsam::I_3x3;
+            hvb->bottomRows<3>() = gtsam::I_3x3;
+        }
+        return error;
+    }
+};
+
 }  // namespace
 
 VioParams VioParams::from_config(const Config& config, double nominal_frame_dt_s) {
@@ -57,6 +115,7 @@ VioParams VioParams::from_config(const Config& config, double nominal_frame_dt_s
     p.max_iterations = static_cast<int>(c.max_iterations);
     p.max_gap_s = c.max_gap_s;
     p.gap_noise_scale = c.gap_noise_scale;
+    p.max_coast_s = c.max_coast_s;
     p.observability_window_s = c.observability_window_s;
     p.max_relative_scale_sigma = c.max_relative_scale_sigma;
     p.initial_speed_guess = nominal_frame_dt_s > 0 ? config.odometry.constant_scale / nominal_frame_dt_s : 8.0;
@@ -67,6 +126,10 @@ VioEstimator::VioEstimator(std::shared_ptr<const ImuDataset> imu, VioParams para
     : imu_(std::move(imu)), params_(params) {
     if (!imu_) {
         throw ValueError("VioEstimator needs an ImuDataset");
+    }
+    if (!(params_.max_coast_s >= 0 && std::isfinite(params_.max_coast_s)) ||
+        !(params_.gap_noise_scale >= 1 && std::isfinite(params_.gap_noise_scale))) {
+        throw ValueError("imu.max_coast_s must be nonnegative and imu.gap_noise_scale at least one");
     }
     if (params_.lag_s < 0.25) {
         throw ValueError("imu.lag_s must be at least 0.25 s (two frame intervals)");
@@ -95,6 +158,9 @@ void VioEstimator::reset(const std::string& reason) {
         reset_reasons_.push_back(reason);
         logger().warning("VIO state reset (" + reason + "); scale is unavailable until re-initialization");
     }
+    coast_start_ns_.reset();
+    stable_updates_ = 0;
+    converged_ = false;
     smoother_.reset();
     latest_.reset();
     excitation_.clear();
@@ -187,7 +253,10 @@ const VioStepResult& VioEstimator::add_transition(std::int64_t i, const std::opt
     const std::int64_t t_j = times[static_cast<std::size_t>(i + 1)];
     const double dt = static_cast<double>(t_j - t_i) / 1e9;
     const ImuSamples segment = imu_->causal_segment(t_i, t_j, params_.max_gap_s, r.bridged_gap);
-    if (segment.size() < 2) {
+    const bool missing = segment.size() < 2;
+    if (!missing) coast_start_ns_.reset();
+    else if (!coast_start_ns_) coast_start_ns_ = t_i;
+    if (coast_start_ns_ && static_cast<double>(t_j - *coast_start_ns_) / 1e9 > params_.max_coast_s) {
         reset("no inertial data for transition " + std::to_string(i));
         r.initialized = false;
         r.note = "imu_unavailable";
@@ -217,10 +286,6 @@ const VioStepResult& VioEstimator::add_transition(std::int64_t i, const std::opt
             V(i), V_i, gtsam::noiseModel::Isotropic::Sigma(3, params_.initial_velocity_sigma));
     }
 
-    const auto pim = preintegrate(r.bridged_gap ? bridging_ : preintegration_, segment, B_i,
-                                  params_.compensate_angular_acceleration);
-    const gtsam::NavState predicted = pim.predict(gtsam::NavState(X_i, V_i), B_i);
-
     gtsam::NonlinearFactorGraph factors = first ? pending_factors_ : gtsam::NonlinearFactorGraph();
     gtsam::Values values = first ? pending_values_ : gtsam::Values();
     std::map<gtsam::Key, double> stamps;
@@ -229,10 +294,32 @@ const VioStepResult& VioEstimator::add_transition(std::int64_t i, const std::opt
         pending_factors_ = gtsam::NonlinearFactorGraph();
         pending_values_.clear();
     }
-    factors.emplace_shared<gtsam::CombinedImuFactor>(X(i), V(i), X(j), V(j), B(i), B(j), pim);
-
-    gtsam::Pose3 X_j = predicted.pose();
-    gtsam::Vector3 V_j = predicted.v();
+    Eigen::Matrix3d relative_rotation = Eigen::Matrix3d::Identity();
+    gtsam::Pose3 X_j;
+    gtsam::Vector3 V_j;
+    if (missing) {
+        r.coasting = r.bridged_gap = true;
+        r.note = "coasting";
+        factors.emplace_shared<CoastFactor>(i, dt, params_.gap_noise_scale);
+        gtsam::Vector6 sigmas;
+        sigmas << Eigen::Vector3d::Constant(params_.noise.accel_bias_random_walk),
+                  Eigen::Vector3d::Constant(params_.noise.gyro_bias_random_walk);
+        sigmas *= std::sqrt(dt) * params_.gap_noise_scale;
+        factors.emplace_shared<gtsam::BetweenFactor<gtsam::imuBias::ConstantBias>>(
+            B(i), B(j), gtsam::imuBias::ConstantBias(), gtsam::noiseModel::Diagonal::Sigmas(sigmas));
+        X_j = gtsam::Pose3(X_i.rotation(), X_i.translation() + V_i * dt);
+        V_j = V_i;
+    } else {
+        const auto pim = preintegrate(r.bridged_gap ? bridging_ : preintegration_, segment, B_i,
+                                       params_.compensate_angular_acceleration);
+        factors.emplace_shared<gtsam::CombinedImuFactor>(X(i), V(i), X(j), V(j), B(i), B(j), pim);
+        relative_rotation = pim.deltaRij().matrix();
+        const auto predicted = pim.predict(gtsam::NavState(X_i, V_i), B_i);
+        X_j = predicted.pose();
+        V_j = predicted.v();
+    }
+    const double predicted_speed = V_j.norm();
+    const double predicted_distance = (X_j.translation() - X_i.translation()).norm();
     if (stationary && params_.zero_velocity_updates) {
         // A vision-detected stop: zero velocity and no motion. Unlike the
         // direction factor this is well-defined at zero translation.
@@ -293,41 +380,72 @@ const VioStepResult& VioEstimator::add_transition(std::int64_t i, const std::opt
         }
     }
 
-    // Excitation test input: this interval's inertial deltas in the world
-    // frame (from zero start velocity, gravity included) and the visual
-    // direction, with the rotation as now estimated.
+    // Store only geometry available at this frame for the excitation test.
     ExcitationTerm term;
     term.t_start_s = time_s(i);
     term.dt = dt;
-    const gtsam::Rot3 R_i = est.at<gtsam::Pose3>(X(i)).rotation();
-    const gtsam::NavState from_rest =
-        pim.predict(gtsam::NavState(gtsam::Pose3(R_i, gtsam::Point3(0, 0, 0)), gtsam::Vector3::Zero()), B_i);
-    term.delta_p = from_rest.position();
-    term.delta_v = from_rest.velocity();
-    if (r.visual_factor) {
-        term.direction = R_i.matrix() * relative->topRightCorner<3, 1>().normalized();
+    // Express the window in the newest camera frame using measured
+    // rotations. Comparing world directions saved at different solver
+    // linearizations mistakes gravity/heading revisions for real turns.
+    for (auto& e : excitation_) {
+        if (e.direction) e.direction = relative_rotation.transpose() * *e.direction;
+    }
+    if (r.visual_factor && !r.bridged_gap) {
+        term.direction = relative_rotation.transpose() * relative->topRightCorner<3, 1>().normalized();
     }
     term.stop = r.zero_velocity;
     term.length = *r.scale;
-    excitation_.push_back(term);
+    // Dead reckoning contains no fresh metric evidence.
+    if (r.bridged_gap) excitation_.clear();
+    else excitation_.push_back(term);
     const double horizon = time_s(j) - params_.observability_window_s;
     excitation_.erase(excitation_.begin(),
                       std::find_if(excitation_.begin(), excitation_.end(),
                                    [&](const ExcitationTerm& e) { return e.t_start_s >= horizon; }));
-    r.excitation_sigma = excitation_relative_sigma(v);
-    r.observable = r.excitation_sigma <= params_.max_relative_scale_sigma;
+    const auto& pose_i = est.at<gtsam::Pose3>(X(i));
+    const auto& pose_j = est.at<gtsam::Pose3>(X(j));
+    r.excitation_sigma = excitation_relative_sigma(pose_j.rotation().unrotate(v));
+    const double speed_ref = std::max(r.speed, 0.5);
+
+    // Compare the newly optimized solution with the causal prediction.
+    // Require agreement of speed and displacement, not merely a turn.
+    const double tolerance = params_.max_relative_scale_sigma * std::max(predicted_speed, 0.5);
+    const double innovation = std::abs(r.speed - predicted_speed);
+    const double residual = std::abs(*r.scale - predicted_distance) / dt;
+    r.consistent = std::isfinite(r.speed) && std::isfinite(*r.scale) &&
+                   innovation <= tolerance && residual <= tolerance;
+    if (r.visual_factor) {
+        const auto fitted = pose_i.between(pose_j);
+        const double cosine = fitted.translation().normalized().dot(relative->topRightCorner<3, 1>().normalized());
+        const Eigen::Matrix3d visual = relative->topLeftCorner<3, 3>();
+        const double angle = Eigen::AngleAxisd(visual.transpose() * fitted.rotation().matrix()).angle();
+        r.consistent = r.consistent && cosine >= std::cos(5 * params_.visual_direction_sigma_rad) &&
+                       angle <= 5 * params_.visual_rotation_sigma_rad;
+    }
+    stable_updates_ = r.consistent && !r.bridged_gap && (r.visual_factor || r.zero_velocity)
+                          ? stable_updates_ + 1 : 0;
+    if (stable_updates_ >= 3) converged_ = true;
+    r.converged = converged_;
+    if (!r.converged) {
+        r.note = "converging";
+        r.scale.reset();
+    } else if (!r.consistent) {
+        r.note = "inconsistent";
+    }
+    r.observable = r.converged && r.consistent && !r.bridged_gap &&
+                   (r.zero_velocity || r.visual_factor) &&
+                   r.excitation_sigma <= params_.max_relative_scale_sigma &&
+                   (!params_.compute_covariance || r.speed_sigma <= params_.max_relative_scale_sigma * speed_ref);
     history_.push_back(r);
     return history_.back();
 }
 
 double VioEstimator::excitation_relative_sigma(const Eigen::Vector3d& velocity) const {
-    // Unknown: the velocity v_a at the start of the window. Propagating it
-    // with the inertial deltas, transition m moves by v_a dt_m + c_m with
-    // c_m = W_m dt_m + dp_m (W_m: velocity change accumulated since the
-    // window start). Vision says that displacement is parallel to its
+    // A change in the initial velocity v_a changes each displacement by
+    // dt_m times that change. Vision says the displacement is parallel to its
     // direction u_m: (I - u u^T)(v_a dt_m + c_m) = 0, an equation in v_a
     // whose information is (I - u u^T) dt^2 / sigma^2. A stop says
-    // v_a + W_m = 0 outright. On a straight road every u_m is the same and
+    // the current velocity is zero outright. On a straight road every u_m is the same and
     // the information has no component along the motion -- unobservable.
     if (excitation_.empty()) {
         return std::numeric_limits<double>::infinity();
@@ -337,13 +455,28 @@ double VioEstimator::excitation_relative_sigma(const Eigen::Vector3d& velocity) 
     const double t_a = excitation_.front().t_start_s;
     // Noise alone spreads per-frame directions by ~sd, which reads as a
     // little "turning" information along the motion. Two defences: smooth
-    // the world-frame directions over +-kHalfWidth frames (genuine heading
+    // the common-frame directions over +-kHalfWidth frames (genuine heading
     // changes are smooth over a second, noise is not), and remove the
     // remaining expected bias (errors-in-variables): a noisy direction
     // u = u0 + d with per-axis variance s^2 has
     // E[I - u u^T] = (I - u0 u0^T)(1 - s^2) + 2 s^2 u0 u0^T.
     constexpr std::ptrdiff_t kHalfWidth = 5;
     const auto n_terms = static_cast<std::ptrdiff_t>(excitation_.size());
+    // Reject apparent turns that are indistinguishable from direction noise.
+    // A stop supplies independent speed information even on a straight road.
+    Eigen::Vector3d mean = Eigen::Vector3d::Zero();
+    int directions = 0;
+    bool stopped = false;
+    for (const auto& e : excitation_) {
+        stopped |= e.stop;
+        if (e.direction) {
+            mean += *e.direction;
+            ++directions;
+        }
+    }
+    if (!stopped && (directions < 2 || 2.0 * (1.0 - mean.norm() / directions) <= 9.0 * sd * sd)) {
+        return std::numeric_limits<double>::infinity();
+    }
     Eigen::Matrix3d info = Eigen::Matrix3d::Zero();
     for (std::ptrdiff_t idx = 0; idx < n_terms; ++idx) {
         const ExcitationTerm& e = excitation_[static_cast<std::size_t>(idx)];
@@ -426,6 +559,12 @@ Json VioEstimator::summary() const {
     out["n_with_scale"] = n_scale;
     out["n_observable"] = n_observable;
     out["n_waiting_for_imu"] = n_waiting;
+    out["n_converging"] = std::count_if(history_.begin(), history_.end(),
+                                         [](const auto& r) { return r.note == "converging"; });
+    out["n_coasting"] = std::count_if(history_.begin(), history_.end(),
+                                      [](const auto& r) { return r.coasting; });
+    out["n_inconsistent"] = std::count_if(history_.begin(), history_.end(),
+                                          [](const auto& r) { return r.initialized && !r.consistent; });
     out["n_zero_velocity_updates"] = n_zero_velocity;
     out["n_visual_factors"] = n_visual;
     out["n_bridged_gap_transitions"] = n_bridged;
@@ -440,6 +579,7 @@ Json VioEstimator::summary() const {
         out["final_gyro_bias"] = vec(history_.back().gyro_bias, 6);
     }
     out["smoother"] = params_.smoother;
+    if (params_.smoother == "isam2") out["bootstrap_s"] = params_.lag_s;
     out["lag_s"] = params_.smoother == "fixed_lag" ? py::make_float(params_.lag_s) : Json(nullptr);
     out["smoother_iterations"] = smoother_ ? Json(smoother_->total_iterations()) : Json(nullptr);
     return out;

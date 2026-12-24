@@ -323,16 +323,17 @@ struct ImuConfig {
     /// scale from data up to that frame only. See inertial/vio_graph for why
     /// the fixed-lag window becomes overconfident when scale is unobservable.
     std::string smoother = "isam2";
-    /// Fixed-lag smoother window (s). States older than this are
-    /// marginalized into a Gaussian prior on the window.
+    /// Window length (s) for fixed-lag marginalization, or duration of
+    /// the incremental LM startup before switching to iSAM2.
     double lag_s = 3.0;
     /// Levenberg-Marquardt iterations per frame over the window.
     std::int64_t max_iterations = 10;
-    /// Inertial dropouts longer than this (s) are bridged by linear
-    /// interpolation, and the affected frame interval is preintegrated with
-    /// noise densities multiplied by gap_noise_scale.
+    /// Maximum age of an endpoint sample (s). Interior gaps receive
+    /// inflated preintegration noise. Stale endpoints trigger coasting.
     double max_gap_s = 0.05;
     double gap_noise_scale = 10.0;
+    /// Maximum continuous loss of inertial coverage before a cold restart.
+    double max_coast_s = 2.0;
     /// Excitation test for the diagnostics: over the trailing
     /// observability_window_s, solve the linear "IMU-propagated displacement
     /// is parallel to the visual direction" system (plus stops) for the

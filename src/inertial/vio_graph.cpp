@@ -1,6 +1,7 @@
 #include "mvslam/inertial/vio_graph.hpp"
 
 #include <algorithm>
+#include <limits>
 
 #include <gtsam/geometry/EssentialMatrix.h>
 #include <gtsam/linear/GaussianBayesNet.h>
@@ -44,9 +45,9 @@ PreintegrationParamsPtr make_preintegration_params(const ImuNoiseModel& noise,
     p->integrationCovariance = I * noise.integration_sigma * noise.integration_sigma;
     p->biasAccCovariance = I * noise.accel_bias_random_walk * noise.accel_bias_random_walk;
     p->biasOmegaCovariance = I * noise.gyro_bias_random_walk * noise.gyro_bias_random_walk;
-    // Uncertainty of the bias used to start each preintegration; the bias
-    // itself is a state, so this only conditions the 15x15 covariance.
-    p->biasAccOmegaInt = Eigen::Matrix<double, 6, 6>::Identity() * 1e-5;
+    // CombinedImuFactor already estimates bias and its random walk. GTSAM
+    // adds this matrix per sample as extra white noise, including on gyro.
+    p->biasAccOmegaInt.setZero();
     if (T_body_imu) {
         p->body_P_sensor = gtsam::Pose3(*T_body_imu);
     }
@@ -221,8 +222,16 @@ Eigen::MatrixXd FixedLagSmoother::marginal_covariance(gtsam::Key key) const {
 // Isam2Smoother
 // --------------------------------------------------------------------------- //
 
-Isam2Smoother::Isam2Smoother(int extra_updates, double relinearize_threshold) : extra_updates_(extra_updates) {
+Isam2Smoother::Isam2Smoother(int extra_updates, double relinearize_threshold,
+                             double bootstrap_s, int max_iterations)
+    : bootstrap_s_(bootstrap_s), extra_updates_(extra_updates) {
+    if (bootstrap_s > 0) {
+        // Solve the weakly constrained startup prefix with damped LM.
+        // Retain all factors until the handoff, including for strided frames.
+        bootstrap_ = std::make_unique<FixedLagSmoother>(std::numeric_limits<double>::infinity(), max_iterations);
+    }
     gtsam::ISAM2Params params;
+    params.optimizationParams = gtsam::ISAM2DoglegParams();
     params.relinearizeThreshold = relinearize_threshold;
     params.relinearizeSkip = 1;
     params.factorization = gtsam::ISAM2Params::QR;
@@ -230,8 +239,21 @@ Isam2Smoother::Isam2Smoother(int extra_updates, double relinearize_threshold) : 
 }
 
 void Isam2Smoother::update(const gtsam::NonlinearFactorGraph& factors, const gtsam::Values& values,
-                           const std::map<gtsam::Key, double>& /*times*/) {
-    isam_->update(factors, values);
+                           const std::map<gtsam::Key, double>& times) {
+    if (bootstrap_) {
+        const auto by_time = [](const auto& a, const auto& b) { return a.second < b.second; };
+        if (times.empty()) throw ValueError("iSAM2 bootstrap requires timestamps");
+        const auto bounds = std::minmax_element(times.begin(), times.end(), by_time);
+        if (!first_time_) first_time_ = bounds.first->second;
+        bootstrap_->update(factors, values, times);
+        estimate_ = bootstrap_->estimate();
+        total_updates_ = bootstrap_->total_iterations();
+        if (bounds.second->second - *first_time_ < bootstrap_s_) return;
+        isam_->update(bootstrap_->graph(), estimate_);
+        bootstrap_.reset();
+    } else {
+        isam_->update(factors, values);
+    }
     total_updates_ += 1;
     for (int k = 0; k < extra_updates_; ++k) {
         isam_->update();
@@ -240,16 +262,16 @@ void Isam2Smoother::update(const gtsam::NonlinearFactorGraph& factors, const gts
     estimate_ = isam_->calculateEstimate();
 }
 
-Eigen::MatrixXd Isam2Smoother::marginal_covariance(gtsam::Key key) const { return isam_->marginalCovariance(key); }
+Eigen::MatrixXd Isam2Smoother::marginal_covariance(gtsam::Key key) const {
+    return bootstrap_ ? bootstrap_->marginal_covariance(key) : isam_->marginalCovariance(key);
+}
 
 std::unique_ptr<CausalSmoother> make_smoother(const std::string& kind, double lag_s, int max_iterations) {
     if (kind == "fixed_lag") {
         return std::make_unique<FixedLagSmoother>(lag_s, max_iterations);
     }
     if (kind == "isam2") {
-        // max_iterations applies to the fixed-lag LM; iSAM2 relinearizes
-        // incrementally and one extra pass per frame is enough.
-        return std::make_unique<Isam2Smoother>(1);
+        return std::make_unique<Isam2Smoother>(1, 0.01, lag_s, max_iterations);
     }
     throw ValueError("Unknown imu.smoother '" + kind + "'. Expected 'fixed_lag' or 'isam2'");
 }

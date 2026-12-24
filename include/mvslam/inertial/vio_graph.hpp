@@ -36,7 +36,7 @@
 // observable only while the velocity direction changes (turns), at
 // vision-detected stops (zero velocity), or through accelerations that are
 // not parallel to the motion. Driving straight at constant speed it is
-// not, and the smoother's marginal covariance says so.
+// not. The estimator checks excitation separately from marginal covariance.
 #pragma once
 
 #include <cstdint>
@@ -168,15 +168,13 @@ private:
     std::int64_t total_iterations_ = 0;
 };
 
-/// iSAM2 over the full history (core GTSAM). Incremental Gauss-Newton with
-/// fluid relinearization: the estimate for frame k is the full smoothing
-/// solution given all data up to k -- causal, and with no frozen
-/// linearization points, so its covariance stays consistent along weakly
-/// observable directions. ``extra_updates`` relinearizing passes follow each
-/// update. Cost per frame stays roughly constant on a chain.
+/// Incremental Dogleg over the full history. Optional damped startup solves
+/// the growing prefix at each frame before transferring the graph to iSAM2.
+/// No published displacement is revised when later frames arrive.
 class Isam2Smoother : public CausalSmoother {
 public:
-    explicit Isam2Smoother(int extra_updates = 1, double relinearize_threshold = 0.01);
+    explicit Isam2Smoother(int extra_updates = 1, double relinearize_threshold = 0.01,
+                           double bootstrap_s = 0.0, int max_iterations = 10);
 
     void update(const gtsam::NonlinearFactorGraph& factors, const gtsam::Values& values,
                 const std::map<gtsam::Key, double>& times) override;
@@ -187,6 +185,9 @@ public:
 
 private:
     std::unique_ptr<gtsam::ISAM2> isam_;
+    std::unique_ptr<FixedLagSmoother> bootstrap_;
+    double bootstrap_s_;
+    std::optional<double> first_time_;
     gtsam::Values estimate_;
     int extra_updates_;
     std::int64_t total_updates_ = 0;

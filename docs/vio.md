@@ -1,6 +1,6 @@
 # Visual-inertial scale on KITTI
 
-Use the odometry download for rectified `image_0` and the raw download for the matching drive. The raw root must contain the date directories with calibration files, sync `image_00/timestamps.txt`, and extract `oxts/{timestamps.txt,data/}`. Sequence 00 maps to 2011_10_03 drive 0027 and 05 to 2011_09_30 drive 0018.
+Use the odometry download for rectified `image_0` and the raw download for the matching drive. The raw root must contain the date directories with calibration files, sync `image_00/timestamps.txt`, and extract `oxts/{timestamps.txt,data/}`. Sequence 00 maps to 2011_10_03 drive 0027, 05 to 2011_09_30 drive 0018 and 07 to 2011_09_30 drive 0027.
 
 ```bash
 export MVSLAM_KITTI_RAW=/path/to/raw
@@ -23,9 +23,22 @@ imu:
 
 A configured raw root takes precedence over the environment. The fixed initial speed guess is `constant_scale / 0.1` m/s at KITTI's nominal 10 Hz. This prior can influence estimates when motion provides little information about speed. The graph uses measured time intervals for integration. Only ax, ay, az, wx, wy and wz are parsed from OXTS.
 
-The front end feeds each relative rotation and translation direction, stop, or failed visual measurement to the smoother in frame order. The returned displacement magnitude is frozen for that transition. Initialization uses a past gravity window. At each camera timestamp in IMU time the estimator holds the latest inertial sample for up to `imu.max_gap_s`. A stale endpoint makes scale unavailable. An interior gap with fresh endpoints receives inflated integration noise.
+## Startup and IMU gaps
 
-In `diagnostics.csv` each row describes the transition ending at the indicated frame. A missing `scale_m` gives zero translation. Check `scale_note` for initialization, reset and covariance diagnostics, and `imu_bridged_gap` for interior gaps. A finite scale can still be unobservable. The excitation test behind `scale_observable` is a heuristic. The value of `scale_observable_fraction` in `metrics.json` counts all transitions, including missing ones in the denominator. Loop closure uses the same metre thresholds as metric odometry and requires a continuous local baseline to measure loop depth.
+The estimator receives one rotation and unit translation direction, stop, or visual failure per transition. It publishes each displacement once. The default solver uses damped Levenberg–Marquardt on the growing prefix for `imu.lag_s` (3 seconds) and transfers the entire graph to iSAM2 with Dogleg steps. Every update ends at the current frame, including during startup.
+
+- `waiting_for_imu` requires a dense past gravity window. `converging` withholds scale until three consecutive visual or stop updates with fresh IMU agree with the prediction. A missing scale preserves the current visual rotation and contributes zero translation.
+- `imu.max_gap_s` limits the age of a camera-boundary sample. Interior gaps with fresh endpoints receive inflated integration noise.
+- For stale endpoints, the estimator carries world velocity, orientation and bias in the same graph for up to `imu.max_coast_s` (2 seconds). A constant-velocity model with white acceleration noise couples consecutive positions and velocities. The rotation and bias random walks allow uncertainty to grow. Vision still contributes direction, rotation or a stop. No synthetic OXTS samples are inserted. Set the limit to zero to disable coasting.
+- Longer gaps and solver failures clear convergence and excitation. A new solution must meet the same startup checks. Neither restart nor coasting reads ground truth.
+
+## Confidence
+
+In `diagnostics.csv`, each row describes the transition ending at the indicated frame. Check `scale_note` and `imu_bridged_gap` for interruptions. A converged estimate can be unobservable. Scale is never clipped to pass these checks.
+
+The consistency check compares speed and displacement with the inertial prediction and checks visual rotation and direction residuals within five configured standard deviations. The excitation check compares directions in a common camera frame using integrated rotations. Direction spread must exceed the noise floor unless a stop provides independent information. Gap intervals clear the excitation window. `scale_observable` additionally requires convergence, consistency, usable visual information and sufficiently small relative uncertainty. The observable fraction counts all transitions, including missing ones in the denominator.
+
+The C++ result retains the raw solver marginal in `speed_sigma`. The separate excitation test guards against overconfidence on a straight road.
 
 ## Offline calibration and scoring
 
@@ -51,4 +64,4 @@ python3 tools/score_vio.py --dataset "$dataset" --out outputs/comparison outputs
 - `observability.csv` compares VIO step estimates with GT distances by flag. Missing estimates are counted separately. Percentage errors use steps with GT travel over 5 cm to avoid dividing by near-zero motion. Absolute errors include stops.
 - `segments.csv` splits each drive into contiguous stretches with the same flag or missing scale. Signed path error is 100 times the estimated distance divided by reference distance, minus 100. Frame bounds include both end poses.
 
-[View the KITTI 00 and 05 evaluation, including failure cases.](results/vio/report.md)
+[View the original pre-fix KITTI 00 and 05 evaluation.](results/vio/report.md)

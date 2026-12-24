@@ -38,6 +38,11 @@ def errors(reference, estimate):
         "median_ape_pct": np.median(ratios) if ratios.size else None,
         "p90_ape_pct": np.percentile(ratios, 90) if ratios.size else None,
         "within_20_pct": 100 * np.mean(ratios <= 20) if ratios.size else None,
+        # Compare rates within each state: the groups differ in size, and
+        # a low median can coexist with very large displacement errors.
+        "over_100_count": int(np.count_nonzero(ratios > 100)),
+        "over_100_pct": 100 * np.mean(ratios > 100) if ratios.size else None,
+        "max_abs_error_m": absolute.max(),
     }
 
 
