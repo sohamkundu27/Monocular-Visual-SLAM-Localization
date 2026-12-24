@@ -1,6 +1,6 @@
 # Visual-inertial scale on KITTI
 
-Use the odometry download for rectified `image_0` and the raw download for the matching drive. The raw root must contain the date directories with calibration files, sync `image_00/timestamps.txt`, and extract `oxts/{timestamps.txt,data/}`. Sequence 00 maps to 2011_10_03 drive 0027, 05 to 2011_09_30 drive 0018 and 07 to 2011_09_30 drive 0027.
+Use the odometry download for rectified `image_0` and the raw download for the matching drive. The raw root must contain the date directories with calibration files, sync `image_00/timestamps.txt`, and extract `oxts/{timestamps.txt,data/}`. Sequence 00 maps to 2011_10_03 drive 0027, 05 to 2011_09_30 drive 0018, 07 to 2011_09_30 drive 0027, 09 to 2011_09_30 drive 0033 and 10 to 2011_09_30 drive 0034.
 
 ```bash
 export MVSLAM_KITTI_RAW=/path/to/raw
@@ -29,7 +29,7 @@ The estimator receives one rotation and unit translation direction, stop, or vis
 
 - `waiting_for_imu` requires a dense past gravity window. `converging` withholds scale until three consecutive visual or stop updates with fresh IMU agree with the prediction. A missing scale preserves the current visual rotation and contributes zero translation.
 - `imu.max_gap_s` limits the age of a camera-boundary sample. Interior gaps with fresh endpoints receive inflated integration noise.
-- For stale endpoints, the estimator carries world velocity, orientation and bias in the same graph for up to `imu.max_coast_s` (2 seconds). A constant-velocity model with white acceleration noise couples consecutive positions and velocities. The rotation and bias random walks allow uncertainty to grow. Vision still contributes direction, rotation or a stop. No synthetic OXTS samples are inserted. Set the limit to zero to disable coasting.
+- For stale endpoints, the estimator carries world velocity, orientation and bias in the same graph for up to `imu.max_coast_s` (2 seconds). A constant-velocity model with white acceleration noise couples consecutive positions and velocities. The rotation and bias random walks allow uncertainty to grow. Vision still contributes rotation or a stop. For predicted travel of at least 1 mm, the graph checks the visual direction against the velocity prediction before fitting. If they differ by more than five configured direction standard deviations, the graph gives that direction zero weight and marks the estimate inconsistent. The trajectory builder still uses the front end’s visual direction. No synthetic OXTS samples are inserted. Set the limit to zero to disable coasting.
 - Longer gaps and solver failures clear convergence and excitation. A new solution must meet the same startup checks. Neither restart nor coasting reads ground truth.
 
 ## Confidence
@@ -65,3 +65,5 @@ python3 tools/score_vio.py --dataset "$dataset" --out outputs/comparison outputs
 - `segments.csv` splits each drive into contiguous stretches with the same flag or missing scale. Signed path error is 100 times the estimated distance divided by reference distance, minus 100. Frame bounds include both end poses.
 
 [View the original pre-fix KITTI 00 and 05 evaluation.](results/vio/report.md)
+
+[See the 05 diagnosis, regression tests and held-out 09 and 10 results.](results/vio/gaps.md)

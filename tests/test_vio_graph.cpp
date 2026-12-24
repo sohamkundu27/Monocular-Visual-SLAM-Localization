@@ -236,6 +236,31 @@ TEST(VisualFactor, IsInvariantToTranslationMagnitude) {
     }
 }
 
+TEST(VisualFactor, DirectionJacobianMatchesResidualAcrossUnit3BasisChange) {
+    // Two nearly forward directions can have different least-aligned axes.
+    // The residual and its derivative must both use the measurement's basis.
+    const auto measurement = se3_from_rt(Eigen::Matrix3d::Identity(), Eigen::Vector3d(-0.2, -0.04, 1));
+    const auto factor = make_visual_factor(0, 1, measurement, 1, 1, 0);
+    using Factor = gtsam::NoiseModelFactorN<gtsam::Pose3, gtsam::Pose3>;
+    const auto* visual = dynamic_cast<const Factor*>(factor.get());
+    ASSERT_NE(visual, nullptr);
+    const gtsam::Pose3 a(gtsam::Rot3::Rz(0.4), gtsam::Point3(1, 2, 3));
+    const auto b = a * gtsam::Pose3(gtsam::Rot3::Ry(0.02), gtsam::Point3(-0.01, -0.02, 0.8));
+    gtsam::Matrix ha, hb;
+    visual->evaluateError(a, b, ha, hb);
+    constexpr double h = 1e-6;
+    for (int k = 0; k < 6; ++k) {
+        gtsam::Vector6 delta = gtsam::Vector6::Zero();
+        delta[k] = h;
+        const gtsam::Vector da = (visual->evaluateError(a.retract(delta), b) -
+                                  visual->evaluateError(a.retract(-delta), b)) / (2 * h);
+        const gtsam::Vector db = (visual->evaluateError(a, b.retract(delta)) -
+                                  visual->evaluateError(a, b.retract(-delta))) / (2 * h);
+        EXPECT_LT((da - ha.col(k)).norm(), 1e-7) << k;
+        EXPECT_LT((db - hb.col(k)).norm(), 1e-7) << k;
+    }
+}
+
 TEST(VisualFactor, PenalisesReversedDirectionAndRotationError) {
     const Eigen::Matrix4d T_ij = se3_from_rt(Eigen::Matrix3d::Identity(), Eigen::Vector3d(0, 0, 1));
     const auto factor = make_visual_factor(vio_keys::X(0), vio_keys::X(1), T_ij, 0.1 * kDeg, 1.0 * kDeg, 0.0);
@@ -487,4 +512,25 @@ TEST(VioScale, ContradictoryVisualDirectionCannotBeObservable) {
     EXPECT_FALSE(rejected.consistent);
     EXPECT_FALSE(rejected.observable);
     EXPECT_EQ(rejected.note, "inconsistent");
+}
+
+TEST(VioScale, BadDirectionAtEndOfCoastDoesNotCollapseSpeed) {
+    auto sc = make_scenario(SmoothTrajectory::excited(8.0), 10.0);
+    auto samples = sc.imu->samples();
+    const auto times = sc.imu->frame_times_ns();
+    samples.erase(std::remove_if(samples.begin(), samples.end(), [&](const auto& s) {
+        return s.t_ns > times[60] && s.t_ns < times[75];
+    }), samples.end());
+    sc.imu = std::make_shared<ImuDataset>(samples, times, sc.imu->T_cam_imu());
+    auto params = scenario_params(sc);
+    const auto clean = run_vio(sc, params);
+    auto direction = sc.relative[74]->topRightCorner<3, 1>();
+    direction = Eigen::AngleAxisd(-15 * kDeg, Eigen::Vector3d::UnitY()) * direction;
+    const auto noisy = run_vio(sc, params);
+    ASSERT_TRUE(noisy[74].coasting);
+    EXPECT_FALSE(noisy[74].observable);
+    for (int i = 74; i < 85; ++i) {
+        ASSERT_TRUE(noisy[i].scale && clean[i].scale);
+        EXPECT_LT(std::abs(*noisy[i].scale / *clean[i].scale - 1), params.max_relative_scale_sigma) << i;
+    }
 }

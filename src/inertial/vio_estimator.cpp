@@ -320,6 +320,9 @@ const VioStepResult& VioEstimator::add_transition(std::int64_t i, const std::opt
     }
     const double predicted_speed = V_j.norm();
     const double predicted_distance = (X_j.translation() - X_i.translation()).norm();
+    const double min_direction_cosine = std::cos(5 * params_.visual_direction_sigma_rad);
+    const bool has_direction = predicted_distance >= 1e-3;
+    bool reject_direction = false;
     if (stationary && params_.zero_velocity_updates) {
         // A vision-detected stop: zero velocity and no motion. Unlike the
         // direction factor this is well-defined at zero translation.
@@ -335,9 +338,18 @@ const VioStepResult& VioEstimator::add_transition(std::int64_t i, const std::opt
         V_j = gtsam::Vector3::Zero();
     } else if (relative && !stationary) {
         r.visual_factor = true;
+        // A coast has no acceleration measurement. A bad bearing can pull
+        // speed towards zero before the post-fit consistency check sees it.
+        // Apply the same angular test to the prediction and retain rotation.
+        if (r.coasting && has_direction) {
+            const Eigen::Vector3d predicted = X_i.rotation().unrotate(V_i).normalized();
+            reject_direction = predicted.dot(relative->topRightCorner<3, 1>().normalized()) < min_direction_cosine;
+        }
+        const double direction_sigma = reject_direction ? std::numeric_limits<double>::infinity()
+                                                        : params_.visual_direction_sigma_rad;
         factors.push_back(make_visual_factor(X(i), X(j), *relative, params_.visual_rotation_sigma_rad,
-                                             params_.visual_direction_sigma_rad, params_.visual_huber_k));
-        if ((X_j.translation() - X_i.translation()).norm() < 1e-3) {
+                                             direction_sigma, params_.visual_huber_k));
+        if (!has_direction) {
             const Eigen::Vector3d t = relative->topRightCorner<3, 1>().normalized();
             X_j = X_i * gtsam::Pose3(gtsam::Rot3(Eigen::Matrix3d(relative->topLeftCorner<3, 3>())),
                                      gtsam::Point3(t * params_.initial_speed_guess * dt));
@@ -419,7 +431,7 @@ const VioStepResult& VioEstimator::add_transition(std::int64_t i, const std::opt
         const double cosine = fitted.translation().normalized().dot(relative->topRightCorner<3, 1>().normalized());
         const Eigen::Matrix3d visual = relative->topLeftCorner<3, 3>();
         const double angle = Eigen::AngleAxisd(visual.transpose() * fitted.rotation().matrix()).angle();
-        r.consistent = r.consistent && cosine >= std::cos(5 * params_.visual_direction_sigma_rad) &&
+        r.consistent = r.consistent && !reject_direction && cosine >= min_direction_cosine &&
                        angle <= 5 * params_.visual_rotation_sigma_rad;
     }
     stable_updates_ = r.consistent && !r.bridged_gap && (r.visual_factor || r.zero_velocity)

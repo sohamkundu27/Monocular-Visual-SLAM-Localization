@@ -39,6 +39,8 @@ KITTI drift is translational drift from the C++ baseline runs.
 
 ### Metric scale comparison with SE(3) alignment
 
+This table records the restart baseline at `d2ba807`. See the [follow-up VIO evaluation](docs/results/vio/gaps.md#frozen-benchmark) for the current estimator.
+
 ATE RMSE is in metres. Lower is better. SE(3) alignment preserves scale errors.
 VIO uses the raw KITTI accelerometer and gyroscope, zero time offset and an initial
 speed guess of 8.5 m/s. The constant baseline assumes 0.85 m per step.
@@ -652,7 +654,7 @@ floating-point results (FMA contraction) and must match how GTSAM was compiled. 
 `-DMVSLAM_KITTI_DATASET=/path/to/KITTI/dataset` (or the `MVSLAM_KITTI_DATASET` environment
 variable) enables the KITTI parity tests, which otherwise skip.
 
-The suite has 586 CTest cases. All 522 Python tests have a C++ counterpart, mapped in
+The suite has 588 CTest cases. All 522 Python tests have a C++ counterpart, mapped in
 [`tests/TEST_PORTING.md`](tests/TEST_PORTING.md). Tests that assert bit-level parity with the
 Python/cv2 4.13 reference skip themselves when built against a different OpenCV major.minor, as
 in CI, which uses Ubuntu's OpenCV 4.6.
