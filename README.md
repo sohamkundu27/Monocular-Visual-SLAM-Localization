@@ -39,28 +39,32 @@ KITTI drift is translational drift from the C++ baseline runs.
 
 ### Metric scale comparison with SE(3) alignment
 
-This table records the restart baseline at `d2ba807`. See the [follow-up VIO evaluation](docs/results/vio/gaps.md#frozen-benchmark) for the current estimator.
-
 ATE RMSE is in metres. Lower is better. SE(3) alignment preserves scale errors.
 VIO uses the raw KITTI accelerometer and gyroscope, zero time offset and an initial
 speed guess of 8.5 m/s. The constant baseline assumes 0.85 m per step.
 
 | Drive | Stage | none | constant | VIO | ground_truth |
 |---|---|---:|---:|---:|---:|
-| 00 | Raw | 80.73 | 58.40 | **13.77** | 8.48 |
-| 00 | After loop closure | 52.34 | 29.21 | **11.93** | 2.78 |
-| 05 | Raw | 44.16 | 37.85 | **37.52** | 11.95 |
-| 05 | After loop closure | 37.07 | 21.62 | **18.58** | 3.75 |
-| 07 | Raw | 30.78 | 18.54 | **8.85** | 5.81 |
-| 07 | After loop closure | 44.68 | 27.97 | **8.85** | 2.81 |
+| 00 | Raw | 80.73 | 58.40 | **14.36** | 8.48 |
+| 00 | After loop closure | 52.34 | 29.21 | **9.22** | 2.78 |
+| 05 | Raw | 44.16 | 37.85 | **36.37** | 11.95 |
+| 05 | After loop closure | 37.07 | 21.62 | **16.77** | 3.75 |
+| 07 | Raw | 30.78 | 18.54 | **7.77** | 5.81 |
+| 07 | After loop closure | 44.68 | 27.97 | **7.77** | 2.81 |
+| 09 | Raw | 35.15 | 58.91 | **5.27** | 2.74 |
+| 09 | After loop closure | 36.21 | 58.92 | **4.96** | 4.31 |
+| 10 | Raw | 42.13 | 28.32 | **7.01** | 3.52 |
+| 10 | After loop closure | 42.13 | 28.32 | **7.01** | 3.52 |
 
-**Only sequence 07 was held out.** On 05, raw VIO and constant are effectively tied
-(37.52 vs 37.85 m). VIO still trails ground-truth scale on all three sequences,
-both before and after loop closure. On 07, VIO accepted no loops, so its score stayed
-at 8.85 m.
+**Only drives 09 and 10 were held out.** VIO beat constant on both, but neither
+drive had a bridged IMU gap. On 05, raw VIO was only slightly better than constant
+(36.37 vs 37.85 m). On 00, raw VIO ATE rose slightly from 13.77 to 14.36 m,
+while ATE after loop closure improved from 11.93 to 9.22 m. VIO still trails
+ground-truth scale on all five drives.
 
-See the [VIO setup guide](docs/vio.md) and [full evaluation](docs/results/vio/restarts.md)
-for missing distances, scale errors and the effects of IMU gaps.
+The VIO visual factor corrects a Jacobian error in GTSAM 4.2 by computing derivatives
+in the same coordinate system as the measured direction error. See the
+[VIO setup guide](docs/vio.md) and [diagnosis and full results](docs/results/vio/gaps.md).
 
 ---
 
