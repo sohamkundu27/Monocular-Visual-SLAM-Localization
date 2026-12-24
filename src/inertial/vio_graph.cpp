@@ -1,6 +1,7 @@
 #include "mvslam/inertial/vio_graph.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #include <gtsam/geometry/EssentialMatrix.h>
@@ -102,6 +103,59 @@ gtsam::PreintegratedCombinedMeasurements preintegrate(const PreintegrationParams
     return pim;
 }
 
+namespace {
+
+// GTSAM 4.2's EssentialMatrixConstraint differentiates the predicted
+// essential matrix but omits the derivative of measured.localCoordinates.
+// Unit3 can choose different tangent bases even for adjacent directions.
+class VisualFactor final : public gtsam::EssentialMatrixConstraint {
+public:
+    using EssentialMatrixConstraint::EssentialMatrixConstraint;
+
+    gtsam::NonlinearFactor::shared_ptr clone() const override {
+        return boost::make_shared<VisualFactor>(*this);
+    }
+
+    gtsam::Vector evaluateError(const gtsam::Pose3& a, const gtsam::Pose3& b,
+                                boost::optional<gtsam::Matrix&> ha = boost::none,
+                                boost::optional<gtsam::Matrix&> hb = boost::none) const override {
+        if (!ha && !hb) return EssentialMatrixConstraint::evaluateError(a, b);
+
+        gtsam::Matrix6 da, db;
+        const auto pose = a.between(b, da, db);
+        gtsam::Matrix3 dr;
+        gtsam::Vector5 residual;
+        residual.head<3>() = measured().rotation().localCoordinates(pose.rotation(), boost::none, dr);
+        const auto& direction = measured().direction();
+        const gtsam::Unit3 predicted(pose.translation());
+        residual.tail<2>() = direction.localCoordinates(predicted);
+
+        // For measured m, predicted u and c=m.u, the direction residual
+        // is B_m^T u f(c), f(c)=acos(c)/sqrt(1-c²). Differentiate in 3D
+        // before projecting into the measurement's fixed tangent basis.
+        const Eigen::Vector3d m = direction.unitVector(), u = predicted.unitVector();
+        const double c = m.dot(u);
+        const double sin2 = 1 - c * c;
+        gtsam::Matrix56 jac = gtsam::Matrix56::Zero();
+        jac.topLeftCorner<3, 3>() = dr;
+        // At the antipode the log map has no unique direction of descent.
+        if (c >= 0 || sin2 >= std::numeric_limits<double>::epsilon()) {
+            const bool small = sin2 < std::numeric_limits<double>::epsilon();
+            const double f = small ? 1.0 : std::acos(c) / std::sqrt(sin2);
+            const double df = small ? -1.0 / 3 : (c * f - 1) / sin2;
+            const Eigen::Matrix3d du = (Eigen::Matrix3d::Identity() - u * u.transpose()) *
+                                        pose.rotation().matrix() / pose.translation().norm();
+            jac.bottomRightCorner<2, 3>() = direction.basis().transpose() *
+                (f * Eigen::Matrix3d::Identity() + df * u * m.transpose()) * du;
+        }
+        if (ha) *ha = jac * da;
+        if (hb) *hb = jac * db;
+        return residual;
+    }
+};
+
+}  // namespace
+
 gtsam::NonlinearFactor::shared_ptr make_visual_factor(gtsam::Key i, gtsam::Key j, const Eigen::Matrix4d& T_i_j,
                                                       double sigma_rotation_rad, double sigma_direction_rad,
                                                       double huber_k) {
@@ -117,7 +171,7 @@ gtsam::NonlinearFactor::shared_ptr make_visual_factor(gtsam::Key i, gtsam::Key j
     if (huber_k > 0) {
         model = gtsam::noiseModel::Robust::Create(gtsam::noiseModel::mEstimator::Huber::Create(huber_k), model);
     }
-    return boost::make_shared<gtsam::EssentialMatrixConstraint>(i, j, E, model);
+    return boost::make_shared<VisualFactor>(i, j, E, model);
 }
 
 // --------------------------------------------------------------------------- //
