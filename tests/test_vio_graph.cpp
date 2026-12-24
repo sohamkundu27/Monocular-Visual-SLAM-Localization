@@ -304,7 +304,10 @@ TEST(VioScale, RecoversMetricScaleFromDirectionOnlyVisionWithExcitation) {
     const VioScenario sc = make_scenario(SmoothTrajectory::excited(8.0), 40.0);
     const auto history = run_vio(sc, scenario_params(sc));
     ASSERT_EQ(history.size(), sc.relative.size());
-    ASSERT_TRUE(history.front().scale.has_value());  // IMU history precedes the first frame
+    ASSERT_TRUE(history.front().initialized);
+    EXPECT_FALSE(history.front().scale);
+    EXPECT_EQ(history.front().note, "converging");
+    ASSERT_TRUE(history[100].scale);
     // Skip a 10 s warm-up, then demand percent-level scale.
     const std::vector<double> err = scale_errors(history, sc, 100);
     ASSERT_GT(err.size(), 250U);
@@ -368,7 +371,9 @@ TEST(VioScale, WaitsForPastInertialDataBeforeInitializing) {
         EXPECT_FALSE(history[i].scale.has_value()) << i;
         EXPECT_EQ(history[i].note, "waiting_for_imu") << i;
     }
-    EXPECT_TRUE(history[20].scale.has_value());
+    EXPECT_FALSE(history[20].scale);
+    EXPECT_EQ(history[20].note, "converging");
+    EXPECT_TRUE(history.back().scale);
     EXPECT_TRUE(history[20].initialized);
 }
 
@@ -431,4 +436,55 @@ TEST(VioScale, OffGridCameraIsIndependentOfFutureImu) {
         EXPECT_EQ(full[i].scale, cut[i].scale);
         EXPECT_EQ(full[i].observable, cut[i].observable);
     }
+}
+
+TEST(VioScale, ShortGapCarriesNavigationStateAndLongGapRestarts) {
+    auto sc = make_scenario(SmoothTrajectory::excited(8.0), 14.0);
+    auto samples = sc.imu->samples();
+    const auto times = sc.imu->frame_times_ns();
+    samples.erase(std::remove_if(samples.begin(), samples.end(), [&](const auto& sample) {
+        return (sample.t_ns > times[50] && sample.t_ns < times[65]) ||
+               (sample.t_ns > times[80] && sample.t_ns < times[110]);
+    }), samples.end());
+    sc.imu = std::make_shared<ImuDataset>(samples, times, sc.imu->T_cam_imu());
+    VioEstimator vio(sc.imu, scenario_params(sc));
+    for (int i = 0; i < 140; ++i) vio.add_transition(i, sc.relative[i], false);
+    const auto& h = vio.history();
+    ASSERT_TRUE(h[49].scale);
+    for (int i = 50; i < 65; ++i) {
+        EXPECT_TRUE(h[i].coasting);
+        EXPECT_TRUE(h[i].scale);
+        EXPECT_FALSE(h[i].observable);
+    }
+    EXPECT_LT(std::abs(h[50].speed - h[49].speed), 1.0);
+    EXPECT_LT((h[50].accel_bias - h[49].accel_bias).norm(), 0.01);
+    EXPECT_LT((h[50].gyro_bias - h[49].gyro_bias).norm(), 0.001);
+    EXPECT_GT(h[50].speed_sigma, h[49].speed_sigma);
+    EXPECT_TRUE(h[65].scale);
+    EXPECT_FALSE(h[65].coasting);
+    EXPECT_TRUE(h[99].coasting);
+    EXPECT_FALSE(h[100].scale);
+    EXPECT_EQ(h[100].note, "imu_unavailable");
+    EXPECT_EQ(h[114].note, "waiting_for_imu");
+    for (int i : {115, 116}) {
+        EXPECT_TRUE(h[i].initialized);
+        EXPECT_FALSE(h[i].scale);
+        EXPECT_FALSE(h[i].observable);
+        EXPECT_EQ(h[i].note, "converging");
+    }
+    EXPECT_TRUE(h.back().scale);
+    EXPECT_EQ(vio.summary().at("n_resets"), 1);
+    EXPECT_EQ(vio.summary().at("n_initializations"), 2);
+}
+
+TEST(VioScale, ContradictoryVisualDirectionCannotBeObservable) {
+    auto sc = make_scenario(SmoothTrajectory::excited(8.0), 14.0);
+    VioEstimator vio(sc.imu, scenario_params(sc));
+    for (int i = 0; i < 130; ++i) vio.add_transition(i, sc.relative[i], false);
+    ASSERT_TRUE(vio.history().back().observable);
+    sc.relative[130]->topRightCorner<3, 1>() *= -1;
+    const auto& rejected = vio.add_transition(130, sc.relative[130], false);
+    EXPECT_FALSE(rejected.consistent);
+    EXPECT_FALSE(rejected.observable);
+    EXPECT_EQ(rejected.note, "inconsistent");
 }

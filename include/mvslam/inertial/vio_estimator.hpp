@@ -4,7 +4,7 @@
 // what it measured from the images: a full relative rotation plus a
 // unit-norm translation direction (or "stationary", or nothing). The
 // estimator adds the inertial factor for that frame interval and the visual
-// constraint, updates a fixed-lag smoother, and reports the scale of the
+// constraint, updates a causal smoother, and reports the scale of the
 // transition as the norm of the *optimized* relative translation between the
 // two newest camera poses:
 //
@@ -16,18 +16,16 @@
 // Initialization and warm-up
 // --------------------------
 // The state is created at the first frame k whose preceding ``init_window_s``
-// of inertial data is available and dense (on KITTI 00 the stream starts
-// with a 1.9 s dropout, so k = 15 there). Roll and pitch come from the mean
+// of inertial data is available and dense. Roll and pitch come from the mean
 // accelerometer reading over that past window; the prior on them is
 // loosened by the excess of |f| over g, which bounds the vehicle
 // acceleration that may have tilted the estimate. Transitions before
 // initialization get no scale ("waiting_for_imu"); the front end then
 // treats them as failed rather than inventing a magnitude.
 //
-// After initialization, scale is often not yet observable (no turn yet).
-// Each estimate is returned with an excitation-based observability flag.
-// Marginal speed covariance is a separate diagnostic. Nothing falls back
-// to ground truth.
+// Withhold scale until three consecutive consistent visual/inertial
+// updates after each initialization. Short gaps preserve the state with
+// inflated process noise. A converged scale may still be unobservable.
 #pragma once
 
 #include <cstdint>
@@ -64,6 +62,7 @@ struct VioParams {
     int max_iterations = 10;
     double max_gap_s = 0.05;
     double gap_noise_scale = 10.0;
+    double max_coast_s = 2.0;
     double observability_window_s = 5.0;
     double max_relative_scale_sigma = 0.2;
     /// Nominal speed: odometry.constant_scale per nominal frame interval.
@@ -85,19 +84,19 @@ struct VioStepResult {
     std::int64_t transition = 0;
     std::optional<double> scale;
     double speed = std::numeric_limits<double>::quiet_NaN();
-    /// Marginal sigma of the speed along the velocity direction (m/s), from
-    /// the smoother. Diagnostic only: it shrinks with the speed when scale
-    /// is unobservable, so it is not used for the observability flag.
+    /// Marginal speed sigma along the velocity direction (m/s) from the smoother.
     double speed_sigma = std::numeric_limits<double>::quiet_NaN();
     /// Relative speed sigma of the excitation test (see ImuConfig); the
     /// basis of ``observable``. Infinite when the window has no excitation.
     double excitation_sigma = std::numeric_limits<double>::infinity();
     bool initialized = false;
+    bool consistent = false;
+    bool converged = false;
+    bool coasting = false;
     bool observable = false;
     bool zero_velocity = false;
     bool visual_factor = false;
-    /// The frame interval contained an inertial dropout longer than
-    /// max_gap_s, bridged by interpolation with inflated noise.
+    /// Either an interior gap with inflated noise, or a coast interval.
     bool bridged_gap = false;
     Eigen::Vector3d accel_bias = Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
     Eigen::Vector3d gyro_bias = Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
@@ -129,9 +128,7 @@ private:
     struct ExcitationTerm {
         double t_start_s = 0.0;
         double dt = 0.0;
-        Eigen::Vector3d delta_v = Eigen::Vector3d::Zero();  ///< world, gravity included
-        Eigen::Vector3d delta_p = Eigen::Vector3d::Zero();  ///< world, at zero start velocity
-        std::optional<Eigen::Vector3d> direction;           ///< world-frame visual direction
+        std::optional<Eigen::Vector3d> direction;           ///< direction in newest camera frame
         bool stop = false;
         double length = 0.0;  ///< estimated displacement (m)
     };
@@ -147,6 +144,9 @@ private:
     PreintegrationParamsPtr bridging_;
     std::unique_ptr<CausalSmoother> smoother_;
     std::optional<std::int64_t> latest_;
+    std::optional<std::int64_t> coast_start_ns_;
+    int stable_updates_ = 0;
+    bool converged_ = false;
     /// Priors and values of a freshly initialized state, committed together
     /// with its first transition (whose visual direction seeds the velocity
     /// guess).

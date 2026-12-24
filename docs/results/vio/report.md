@@ -1,4 +1,6 @@
-# KITTI VIO review
+# KITTI VIO review (before restart fixes)
+
+See the [restart evaluation](restarts.md) for the updated estimator and held-out sequence 07.
 
 The integrated estimator produced severe scale outliers, particularly during initialization after IMU gaps. Treat these results as a failure of reliable metric localization. The estimator was reused with causal sample boundaries. No estimates were clipped or tuned using these scores. The existing config documents historical tuning on 00, so 00 is not a held-out test.
 
@@ -71,6 +73,23 @@ The flag tests recent excitation. An observable estimate can still be grossly wr
 | 05-half | unobservable | 613 | 612 | 13.10 | 38.07 | 73.20 | 0.17 | -14.00 |
 | 05-double | observable | 1528 | 1456 | 5.34 | 20.67 | 89.22 | 0.52 | 59.77 |
 | 05-double | unobservable | 1211 | 1210 | 13.38 | 40.42 | 74.63 | 0.17 | -13.44 |
+
+### How often does each group have extreme errors?
+
+Each cell counts steps with absolute scale error above 100% among moving steps in that group. This uses a separate denominator for each state. Missing estimates and reference steps of 5 cm or less are excluded.
+
+| Run | Observable | Unobservable |
+|---|---:|---:|
+| 00-zero | 252/3422 (7.36%) | 15/919 (1.63%) |
+| 00-aligned | 133/3291 (4.04%) | 77/1044 (7.38%) |
+| 00-half | 257/3418 (7.52%) | 97/917 (10.58%) |
+| 00-double | 175/2843 (6.16%) | 111/1492 (7.44%) |
+| 05-zero | 127/1979 (6.42%) | 12/686 (1.75%) |
+| 05-aligned | 153/1990 (7.69%) | 9/676 (1.33%) |
+| 05-half | 81/2054 (3.94%) | 3/612 (0.49%) |
+| 05-double | 83/1456 (5.70%) | 14/1210 (1.16%) |
+
+With the default speed prior, observable steps had smaller median percentage errors in all four runs. They had higher rates of extreme error on 00 at zero offset and on 05 at both offsets. The flag alone cannot certify reliable scale. These are descriptive comparisons within two drives. Adjacent steps share an estimation window.
 
 ## Lost coverage and extreme steps
 

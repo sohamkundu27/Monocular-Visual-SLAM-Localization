@@ -16,7 +16,12 @@ delegated to an existing SLAM framework.
 
 ## C++ results on KITTI
 
-These runs use `odometry.scale_source: ground_truth` to take each frame’s translation magnitude from KITTI ground truth. They measure trajectory shape and loop-closure benefit, not absolute-scale localization. See [Monocular scale ambiguity](#4-monocular-scale-ambiguity).
+### Ground-truth scale baseline
+
+The **2.78 m** result on sequence 00 uses **ground-truth scale**. The default
+`odometry.scale_source: ground_truth` supplies each step length from KITTI poses.
+This baseline uses Sim(3) alignment to measure trajectory shape and loop-closure benefit.
+See [Monocular scale ambiguity](#4-monocular-scale-ambiguity).
 
 | Sequence | Distance | ATE RMSE (raw → optimized) | ATE reduction | Accepted loops | FPS | KITTI drift (raw) | KITTI drift (optimized) |
 |:---|---:|---:|---:|---:|---:|---:|---:|
@@ -31,6 +36,29 @@ KITTI drift is translational drift from the C++ baseline runs.
 ![KITTI sequence 00, Python reference — ground truth, raw odometry and optimized trajectory](docs/results/sequence_00/trajectory_comparison.png)
 
 *Sequence 00 from the Python reference (`legacy_python/`). The table reports the [C++ runs](docs/cpp_parity.json).*
+
+### Metric scale comparison with SE(3) alignment
+
+ATE RMSE is in metres. Lower is better. SE(3) alignment preserves scale errors.
+VIO uses the raw KITTI accelerometer and gyroscope, zero time offset and an initial
+speed guess of 8.5 m/s. The constant baseline assumes 0.85 m per step.
+
+| Drive | Stage | none | constant | VIO | ground_truth |
+|---|---|---:|---:|---:|---:|
+| 00 | Raw | 80.73 | 58.40 | **13.77** | 8.48 |
+| 00 | After loop closure | 52.34 | 29.21 | **11.93** | 2.78 |
+| 05 | Raw | 44.16 | 37.85 | **37.52** | 11.95 |
+| 05 | After loop closure | 37.07 | 21.62 | **18.58** | 3.75 |
+| 07 | Raw | 30.78 | 18.54 | **8.85** | 5.81 |
+| 07 | After loop closure | 44.68 | 27.97 | **8.85** | 2.81 |
+
+**Only sequence 07 was held out.** On 05, raw VIO and constant are effectively tied
+(37.52 vs 37.85 m). VIO still trails ground-truth scale on all three sequences,
+both before and after loop closure. On 07, VIO accepted no loops, so its score stayed
+at 8.85 m.
+
+See the [VIO setup guide](docs/vio.md) and [full evaluation](docs/results/vio/restarts.md)
+for missing distances, scale errors and the effects of IMU gaps.
 
 ---
 
@@ -232,12 +260,13 @@ stream: a stereo baseline, an IMU, a wheel odometer, a known object size, or an 
 such as constant camera height above the ground plane.
 
 The system therefore keeps scale **strictly separate** from geometry. The pose estimator
-produces unit-norm translation directions; a pluggable `ScaleEstimator` supplies the
-magnitude; the trajectory builder multiplies them. Three strategies ship:
+produces unit-norm translation directions. A pluggable `ScaleEstimator` supplies the
+magnitude for each step. The C++ pipeline supports four scale strategies.
 
 | `odometry.scale_source` | What it does | Honest description |
 |---|---|---|
 | `ground_truth` *(default)* | Takes the per-transition translation magnitude from KITTI ground truth. | **Evaluation aid, not a SLAM capability.** Isolates rotational and directional drift — the parts monocular VO genuinely estimates — so trajectory shape and loop-closure benefit can be benchmarked. This is the standard protocol for reporting monocular VO on KITTI and must always be labelled as such. |
+| `vio` | Estimates metric step lengths from visual motion and [KITTI raw IMU data](docs/vio.md). | Uses accelerometer and gyro measurements without ground truth, GPS or OXTS velocity. Withholds scale until convergence after startup or a restart. |
 | `constant` | Assumes a fixed distance per frame. | Genuinely scale-free with respect to ground truth. Reasonable on constant-speed stretches, degrades badly through stops and turns. |
 | `none` | Every step has unit length. | Pure monocular output. Trajectory shape is meaningful, units are arbitrary. Combined with Umeyama **sim3** alignment (which fits a global scale factor), this yields honest scale-free metrics. |
 
@@ -508,7 +537,7 @@ the comparison with the C++ port.
 
 ### Highlights
 
-- **C++** reduced sequence 00 ATE RMSE by **67%**, from 8.42 m to **2.78 m**, after loop closure and pose-graph optimization.
+- **C++ with ground-truth scale** reduced sequence 00 ATE RMSE by **67%**, from 8.42 m to **2.78 m**, after loop closure and pose-graph optimization.
 - **C++** processed the full pipeline at **44–54 FPS** on CPU across the three sequences, including loop closure and optimization.
 - **Python reference** runs reached 2.70 m optimized ATE RMSE (68.0% reduction) and 1.25% optimized translational drift on sequence 00.
 
@@ -623,7 +652,7 @@ floating-point results (FMA contraction) and must match how GTSAM was compiled. 
 `-DMVSLAM_KITTI_DATASET=/path/to/KITTI/dataset` (or the `MVSLAM_KITTI_DATASET` environment
 variable) enables the KITTI parity tests, which otherwise skip.
 
-The suite has 536 CTest cases; all 522 Python tests have a C++ counterpart, mapped in
+The suite has 586 CTest cases. All 522 Python tests have a C++ counterpart, mapped in
 [`tests/TEST_PORTING.md`](tests/TEST_PORTING.md). Tests that assert bit-level parity with the
 Python/cv2 4.13 reference skip themselves when built against a different OpenCV major.minor, as
 in CI, which uses Ubuntu's OpenCV 4.6.
@@ -923,9 +952,10 @@ generator refuses to build a claim from a value that was not measured.
 
 ## Limitations
 
-- **No absolute scale.** By construction. See
-  [Monocular scale ambiguity](#4-monocular-scale-ambiguity). The default benchmarking mode
-  borrows per-frame magnitudes from ground truth and is labelled as such everywhere.
+- **Metric scale needs additional information.** A monocular camera alone cannot
+  recover [absolute scale](#4-monocular-scale-ambiguity). VIO uses an IMU, but
+  straight, constant-speed motion can leave scale unobservable. IMU gaps can also
+  cause large errors. The default benchmark takes step lengths from ground truth.
 - **No bundle adjustment.** Poses are refined by pose-graph optimization only; landmarks are
   triangulated for scale recovery and degeneracy checks, but never jointly optimized. Full
   local BA would tighten the front end considerably.
@@ -968,7 +998,8 @@ generator refuses to build a claim from a value that was not measured.
    weights.
 7. **Switchable constraints or GNC** for loop edges, letting the optimizer disable false
    positives outright rather than merely down-weighting them.
-8. **IMU pre-integration** for a visual-inertial front end with observable metric scale.
+8. **Improve VIO recovery** after IMU gaps and during weakly observable motion.
+   The existing front end already preintegrates IMU measurements.
 
 ---
 

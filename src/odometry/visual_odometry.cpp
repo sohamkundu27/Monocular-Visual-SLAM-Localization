@@ -499,6 +499,13 @@ Eigen::Matrix4d VisualOdometry::resolve_step(const std::optional<Eigen::Matrix4d
         const auto first = reason.find_first_not_of('|');
         diagnostics.reason = first == std::string::npos ? "" : reason.substr(first);
     }
+    if (!scale && diagnostics.scale_observable.has_value()) {
+        // Preserve the current visual rotation during VIO warm-up. Repeating
+        // an old rotation through a gap introduces a permanent heading error.
+        Eigen::Matrix4d step = Eigen::Matrix4d::Identity();
+        if (relative) step.topLeftCorner<3, 3>() = relative->topLeftCorner<3, 3>();
+        return step;
+    }
     // Constant-velocity prediction from the last successful motion.
     if (last_direction) {
         const Eigen::Matrix3d R = last_direction->topLeftCorner<3, 3>();
